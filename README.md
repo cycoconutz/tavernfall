@@ -13,7 +13,7 @@ Live: **https://cycoconutz.github.io/tavernfall/**
 ## Layout
 
 ```
-data/           units.json, heroes.json, relics.json (hand editable)
+data/           units.json, bosses.json, heroes.json, relics.json (hand editable; tribes in docs/tribes.md)
 src/sim/        deterministic rules engine (rng, combat, types)
 src/game/       run loop, shop, modifiers, reducer, persistence
 src/App.tsx     playable UI

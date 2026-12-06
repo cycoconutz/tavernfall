@@ -1,24 +1,29 @@
 import { UNIT_TEMPLATES, toUnitState } from "../src/game/units";
 import { combat } from "../src/sim/combat";
+import { applyStartEffects } from "../src/game/modifiers";
 
 // Positional combat makes board ORDER part of comp strength, so the report
 // fights curated showcase comps (front to back) rather than file-order slices.
 // Each pair fights in BOTH directions so the player-side first-strike bias
 // cancels out of the totals. Draws score half for each side.
 const SHOWCASE: Record<string, string[]> = {
-  goblins: ["goblin_flagbearer", "goblin_king", "goblin_juggernaut"],
-  dragons: ["dragonspeaker", "dragonfire", "dragon_queen"],
-  naga: ["naga_hydra", "naga_tideshield", "leviathan"],
-  murlocs: ["murloc_tide_priest", "murloc_venomfin", "old_one"]
+  plants: ["barkhide_warden", "elderbark", "worldroot_ancient"],
+  zombies: ["grave_titan", "bone_sovereign", "rotcrown"],
+  fairies: ["moonfae_dancer", "starlight_oracle", "gossamer_sovereign"],
+  humans: ["field_marshal", "vanguard_warlord", "high_commander"],
+  dwarves: ["bulwark_thane", "deepstone_jarl", "mountainheart_king"]
 };
 
 const TRIBES = Object.keys(SHOWCASE);
 
 function comp(tribe: string) {
-  return SHOWCASE[tribe]
+  const board = SHOWCASE[tribe]
     .map((id) => UNIT_TEMPLATES.find((u) => u.id === id))
     .filter((u): u is NonNullable<typeof u> => !!u)
     .map((u, idx) => toUnitState(u, `p${idx}`));
+  // Same start-of-fight pass the game applies, so formation units are measured fairly.
+  applyStartEffects(board);
+  return board;
 }
 
 function mark(r: { winner: string }, attacker: string): "W" | "D" | "L" {
@@ -60,4 +65,4 @@ for (const t of TRIBES) {
   );
 }
 console.log("");
-console.log("gates: every tribe score >= 0.25, no tribe score > 0.85, murlocs >= 1 win");
+console.log("gates: every tribe score >= 0.25, no tribe score > 0.85, every tribe >= 1 win");

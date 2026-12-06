@@ -65,7 +65,7 @@ describe("framework", () => {
     s.encounterIndex = 3;
     s.board = s.board.length
       ? s.board
-      : [{ instanceId: "x1", templateId: "leviathan", attack: 99, health: 99, keywords: [], golden: false }];
+      : [{ instanceId: "x1", templateId: "rotcrown", attack: 99, health: 99, keywords: [], golden: false }];
     s = reduce(s, { type: "FIGHT" }) as GameState;
     expect(s.pendingRelics?.length ?? 0).toBeGreaterThan(0);
     if (s.pendingRelics && s.pendingRelics.length) {
@@ -135,12 +135,12 @@ describe("relic hooks", () => {
   });
 
   it("triple crown grants one free higher-tier offer per completed triple", () => {
-    const s = withTripleSetup(["triple_crown"], "goblin_scamp"); // tier 1
+    const s = withTripleSetup(["triple_crown"], "shambler"); // tier 1
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
 
     // the three copies merged into one golden
     expect(next.board).toHaveLength(1);
-    expect(next.board[0].templateId).toBe("goblin_scamp");
+    expect(next.board[0].templateId).toBe("shambler");
     expect(next.board[0].golden).toBe(true);
 
     // the reward fired exactly once: one discovered offer, one free buy
@@ -150,17 +150,17 @@ describe("relic hooks", () => {
     expect(next.log.filter((l) => l.startsWith("Triple Crown:"))).toHaveLength(1);
 
     // a second triple fires the reward again (once per triple, not once per run)
-    next.shop = [mk("whelp", "a4")];
-    next.board.push(mk("whelp", "a5"), mk("whelp", "a6"));
+    next.shop = [mk("pixie", "a4")];
+    next.board.push(mk("pixie", "a5"), mk("pixie", "a6"));
     const again = reduce(next, { type: "BUY", index: 0 }) as GameState;
     expect(again.shop).toHaveLength(1);
-    expect(findTemplate(again.shop[0].templateId)!.tier).toBe(2); // whelp is tier 1
+    expect(findTemplate(again.shop[0].templateId)!.tier).toBe(2); // pixie is tier 1
     expect(again.log.filter((l) => l.startsWith("Triple Crown:"))).toHaveLength(2);
   });
 
   it("no triple reward without the relic or without a completed triple", () => {
     // merge happens, but no reward without the relic
-    const bare = reduce(withTripleSetup([], "goblin_scamp"), { type: "BUY", index: 0 }) as GameState;
+    const bare = reduce(withTripleSetup([], "shambler"), { type: "BUY", index: 0 }) as GameState;
     expect(bare.board[0].golden).toBe(true);
     expect(bare.shop).toHaveLength(0);
     expect(bare.freeBuysLeft).toBe(0);
@@ -169,8 +169,8 @@ describe("relic hooks", () => {
     // relic held, but a buy that completes no triple fires nothing
     const s = fresh();
     s.relicIds = ["triple_crown"];
-    s.board = [mk("goblin_scamp", "a1")];
-    s.shop = [mk("whelp", "a2")];
+    s.board = [mk("shambler", "a1")];
+    s.shop = [mk("pixie", "a2")];
     const noTriple = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(noTriple.shop).toHaveLength(0);
     expect(noTriple.freeBuysLeft).toBe(0);
@@ -178,21 +178,21 @@ describe("relic hooks", () => {
   });
 
   it("triple crown caps the discovered offer at tier 6", () => {
-    // leviathan is tier 6, so the offer stays at the max tier
-    const s = withTripleSetup(["triple_crown"], "leviathan");
+    // rotcrown is tier 6, so the offer stays at the max tier
+    const s = withTripleSetup(["triple_crown"], "rotcrown");
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(next.shop).toHaveLength(1);
     expect(findTemplate(next.shop[0].templateId)!.tier).toBe(6);
   });
 
   it("barkeep's tip pays 5 gold once per completed triple", () => {
-    const s = withTripleSetup(["barkeeps_tip"], "goblin_scamp");
+    const s = withTripleSetup(["barkeeps_tip"], "shambler");
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(next.gold).toBe(10 - 3 + 5); // buy costs 3, the tip pays 5
     expect(next.log.filter((l) => l.startsWith("Barkeep's Tip:"))).toHaveLength(1);
 
-    next.shop = [mk("whelp", "a4")];
-    next.board.push(mk("whelp", "a5"), mk("whelp", "a6"));
+    next.shop = [mk("pixie", "a4")];
+    next.board.push(mk("pixie", "a5"), mk("pixie", "a6"));
     const again = reduce(next, { type: "BUY", index: 0 }) as GameState;
     expect(again.gold).toBe(next.gold - 3 + 5);
     expect(again.log.filter((l) => l.startsWith("Barkeep's Tip:"))).toHaveLength(2);
@@ -200,7 +200,7 @@ describe("relic hooks", () => {
 
   it("triple rewards are deterministic for the same seed", () => {
     const run = () => {
-      const s = withTripleSetup(["triple_crown", "barkeeps_tip"], "goblin_scamp");
+      const s = withTripleSetup(["triple_crown", "barkeeps_tip"], "shambler");
       return reduce(s, { type: "BUY", index: 0 }) as GameState;
     };
     const a = run();

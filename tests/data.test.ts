@@ -1,14 +1,16 @@
 import { describe, it, expect } from "vitest";
 import units from "../data/units.json";
+import bosses from "../data/bosses.json";
 import heroes from "../data/heroes.json";
 import relics from "../data/relics.json";
+import { startRun } from "../src/game/run";
 
-const TRIBES = ["goblins", "dragons", "naga", "murlocs"];
+const TRIBES = ["plants", "zombies", "fairies", "humans", "dwarves"];
 
 describe("game data", () => {
-  it("has 42 balanced units", () => {
-    expect(units).toHaveLength(42);
-    expect(new Set(units.map((u: any) => u.id)).size).toBe(42);
+  it("has 45 balanced units", () => {
+    expect(units).toHaveLength(45);
+    expect(new Set(units.map((u: any) => u.id)).size).toBe(45);
     for (const u of units as any[]) {
       expect(TRIBES).toContain(u.tribe);
       expect(u.tier).toBeGreaterThanOrEqual(1);
@@ -24,24 +26,45 @@ describe("game data", () => {
     }
   });
 
-  it("allows at most one buff_behind bearer per tribe", () => {
+  it("keeps buff_behind to humans: up to four bearers, none elsewhere", () => {
     for (const tribe of TRIBES) {
       const bearers = (units as any[]).filter(
         (u) => u.tribe === tribe && u.startEffect && u.startEffect.type === "buff_behind"
       );
-      expect(bearers.length).toBeLessThanOrEqual(1);
+      expect(bearers.length).toBe(tribe === "humans" ? 4 : 0);
     }
   });
 
-  it("covers every tribe", () => {
+  it("covers every tribe with a full roster", () => {
     for (const tribe of TRIBES) {
       const n = (units as any[]).filter((u) => u.tribe === tribe).length;
-      expect(n).toBeGreaterThanOrEqual(5);
+      expect(n).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it("plants are the poison tribe and never taunt", () => {
+    const plants = (units as any[]).filter((u) => u.tribe === "plants");
+    expect(plants.some((u) => u.keywords.includes("taunt"))).toBe(false);
+    const poison = plants.filter((u) => u.keywords.includes("poison"));
+    expect(poison.length).toBeGreaterThanOrEqual(6);
+    expect(plants.filter((u) => u.tier === 6).every((u) => u.keywords.includes("poison"))).toBe(true);
+  });
+
+  it("zombies are reborn only and never poison", () => {
+    const zombies = (units as any[]).filter((u) => u.tribe === "zombies");
+    for (const z of zombies) {
+      expect(z.keywords).not.toContain("poison");
+      expect(z.keywords.every((k: string) => k === "reborn")).toBe(true);
     }
   });
 
   it("has the three hero classes", () => {
     expect((heroes as any[]).map((h: any) => h.id).sort()).toEqual(["mage", "ranger", "warrior"]);
+  });
+
+  it("warrior buffs humans and dwarves", () => {
+    const warrior = (heroes as any[]).find((h: any) => h.id === "warrior");
+    expect(warrior.power).toMatch(/humans and dwarves/);
   });
 
   it("has thirteen relic templates", () => {
@@ -65,5 +88,35 @@ describe("game data", () => {
     ]) {
       expect(ids).toContain(id);
     }
+  });
+
+  it("names the four tribe relics for their new tribes", () => {
+    const byId = new Map((relics as any[]).map((r: any) => [r.id, r]));
+    expect(byId.get("forgeheart")?.effect).toMatch(/dwarves/);
+    expect(byId.get("grave_venom")?.effect).toMatch(/zombies/);
+    expect(byId.get("glimmer_surge")?.effect).toMatch(/fairies/);
+    expect(byId.get("rootbound_oath")?.effect).toMatch(/plants/);
+  });
+});
+
+describe("bosses", () => {
+  it("keeps bosses out of the unit roster", () => {
+    const unitIds = new Set((units as any[]).map((u) => u.id));
+    for (const b of bosses as any[]) {
+      expect(unitIds.has(b.id)).toBe(false);
+      expect(TRIBES).toContain(b.tribe);
+    }
+  });
+
+  it("runs the boss encounter against Marrowmaw", () => {
+    const state = startRun("warrior", 1);
+    const bossEncounter = state.encounters.find((e) => e.kind === "boss")!;
+    expect(bossEncounter.label).toBe("Marrowmaw");
+    expect(bossEncounter.enemy[0].templateId).toBe("marrowmaw");
+    expect((bosses as any[]).find((b) => b.id === "marrowmaw")).toMatchObject({
+      attack: 12,
+      health: 12,
+      keywords: ["taunt", "reborn"]
+    });
   });
 });

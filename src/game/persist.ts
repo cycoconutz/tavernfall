@@ -1,6 +1,8 @@
 import type { GameState } from "./state";
 
-const KEY = "tavernfall.run.v1";
+// v2: five-tribe roster. v1 saves hold template ids that no longer exist, so
+// they are ignored rather than migrated. Phase 0 step 3 adds real versioning.
+const KEY = "tavernfall.run.v2";
 
 export function saveRun(state: GameState): void {
   try {

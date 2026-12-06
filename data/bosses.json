@@ -1,0 +1,3 @@
+[
+  {"id":"marrowmaw","name":"Marrowmaw","tribe":"zombies","tier":6,"attack":12,"health":12,"keywords":["taunt","reborn"],"note":"Final boss. Lives outside units.json so it never enters shops or enemy random pools; tier 6 for the offer/triple code paths only.","artPrompt":"fantasy marrowmaw, colossal grave-flesh devourer with a crown of ribs and a glowing green maw, tavernfall card portrait, digital illustration, upper body, vibrant colors"}
+]

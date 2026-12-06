@@ -1,7 +1,11 @@
 import unitsJson from "../../data/units.json";
+import bossesJson from "../../data/bosses.json";
 import type { UnitTemplate, UnitState } from "../sim/types";
 
 export const UNIT_TEMPLATES: UnitTemplate[] = unitsJson as UnitTemplate[];
+
+// Bosses live in their own file so they never reach shops or random enemy pools.
+export const BOSS_TEMPLATES: UnitTemplate[] = bossesJson as UnitTemplate[];
 
 export function templatesForTier(maxTier: number): UnitTemplate[] {
   return UNIT_TEMPLATES.filter((t) => t.tier <= maxTier);

@@ -1,5 +1,5 @@
 import { Rng } from "../sim/rng";
-import { UNIT_TEMPLATES, toUnitState } from "./units";
+import { UNIT_TEMPLATES, BOSS_TEMPLATES, toUnitState } from "./units";
 import type { GameState, Encounter } from "./state";
 import { pushLog } from "./state";
 import { generateShop } from "./shop";
@@ -23,7 +23,7 @@ function makeEnemyBoard(rng: Rng, kind: Encounter["kind"], tier: number): Return
     out.push(toUnitState(t, `e${i}`));
   }
   if (kind === "boss") {
-    const boss = UNIT_TEMPLATES.find((t) => t.id === "leviathan")!;
+    const boss = BOSS_TEMPLATES.find((t) => t.id === "marrowmaw")!;
     // ensure at least one boss-like anchor
     if (out.length) out[0] = toUnitState(boss, "boss0");
   }
@@ -31,15 +31,15 @@ function makeEnemyBoard(rng: Rng, kind: Encounter["kind"], tier: number): Return
 }
 
 const ENCOUNTER_PLAN: { label: string; kind: Encounter["kind"] }[] = [
-  { label: "Goblin Outpost", kind: "common" },
-  { label: "Murloc Tide", kind: "common" },
-  { label: "Dragon Roost", kind: "common" },
-  { label: "Naga Ambush", kind: "elite" },
+  { label: "Human Outpost", kind: "common" },
+  { label: "Shambling Horde", kind: "common" },
+  { label: "Fairy Glade", kind: "common" },
+  { label: "Dwarven Ambush", kind: "elite" },
   { label: "Cavern Skirmish", kind: "common" },
   { label: "Elite Vanguard", kind: "elite" },
   { label: "Sanctum Rest", kind: "rest" },
   { label: "Final Descent", kind: "common" },
-  { label: "The Leviathan", kind: "boss" }
+  { label: "Marrowmaw", kind: "boss" }
 ];
 
 export function startRun(heroId: string, seed: number): GameState {

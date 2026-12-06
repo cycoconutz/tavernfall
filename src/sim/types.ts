@@ -1,4 +1,4 @@
-export type Tribe = "goblins" | "dragons" | "naga" | "murlocs";
+export type Tribe = "plants" | "zombies" | "fairies" | "humans" | "dwarves";
 export type Keyword = "taunt" | "divineShield" | "poison" | "reborn";
 export type DeathrattleEffect = "summon" | "damage_adjacent" | "buff_ally";
 

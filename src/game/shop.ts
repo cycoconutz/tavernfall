@@ -65,7 +65,7 @@ export function buy(state: GameState, shopIndex: number): boolean {
 
 function applyHeroBuy(state: GameState, template: ReturnType<typeof findTemplate>): void {
   if (!template) return;
-  if (state.heroId === "warrior" && (template.tribe === "goblins" || template.tribe === "dragons")) {
+  if (state.heroId === "warrior" && (template.tribe === "humans" || template.tribe === "dwarves")) {
     for (const u of state.board) {
       if (findTemplate(u.templateId)?.tribe === template.tribe) {
         u.attack += 1;

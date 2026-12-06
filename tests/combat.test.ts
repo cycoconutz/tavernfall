@@ -49,9 +49,9 @@ describe("combat", () => {
 
   it("structured log: positional combat on the fixed scenario with an exact log prefix", () => {
     const p = [
-      unit("p0", "dragon_whelp", 3, 2),
-      unit("p1", "shielded_squire", 2, 4, ["divineShield"]),
-      unit("p2", "summon_brood", 1, 5, [], "summon")
+      unit("p0", "militia_recruit", 3, 2),
+      unit("p1", "shield_dwarf", 2, 4, ["divineShield"]),
+      unit("p2", "summon_pack", 1, 5, [], "summon")
     ];
     const e = [
       unit("e0", "brute", 4, 6, ["taunt"], "buff_ally"),
@@ -65,28 +65,28 @@ describe("combat", () => {
     expect(r.winner).toBe("enemy");
     expect(r.rounds).toBe(12);
     expect(r.events).toEqual([
-      "dragon_whelp hits brute for 3",
-      "brute hits dragon_whelp for 4",
-      "shielded_squire hits brute for 2",
-      "toad breaks divine shield on shielded_squire",
-      "summon_brood hits brute for 1",
+      "militia_recruit hits brute for 3",
+      "brute hits militia_recruit for 4",
+      "shield_dwarf hits brute for 2",
+      "toad breaks divine shield on shield_dwarf",
+      "summon_pack hits brute for 1",
       "brute buffs adjacent allies",
-      "phoenix_hatch hits shielded_squire for 2",
-      "shielded_squire hits toad for 2",
-      "toad hits shielded_squire for 3",
-      "summon_brood hits toad for 1",
-      "phoenix_hatch hits summon_brood for 2",
-      "toad hits summon_brood for 3",
-      "summon_brood summons a token",
-      "toad hits murloc_tadpole for 3"
+      "phoenix_hatch hits shield_dwarf for 2",
+      "shield_dwarf hits toad for 2",
+      "toad hits shield_dwarf for 3",
+      "summon_pack hits toad for 1",
+      "phoenix_hatch hits summon_pack for 2",
+      "toad hits summon_pack for 3",
+      "summon_pack summons a token",
+      "toad hits spawn_token for 3"
     ]);
 
     // Exact structured log prefix: kinds, slots, damage and seq.
     expect(r.log.slice(0, 6)).toEqual([
       { kind: "attack", seq: 0, attackerSide: "player", attackerSlot: 0, defenderSide: "enemy", defenderSlot: 0, damage: 3 },
       { kind: "attack", seq: 1, attackerSide: "enemy", attackerSlot: 0, defenderSide: "player", defenderSlot: 0, damage: 4 },
-      { kind: "death", seq: 2, side: "player", slot: 0, templateId: "dragon_whelp" },
-      // shielded_squire moved to slot 0 after dragon_whelp was spliced.
+      { kind: "death", seq: 2, side: "player", slot: 0, templateId: "militia_recruit" },
+      // shield_dwarf moved to slot 0 after militia_recruit was spliced.
       { kind: "attack", seq: 3, attackerSide: "player", attackerSlot: 0, defenderSide: "enemy", defenderSlot: 0, damage: 2 },
       { kind: "attack", seq: 4, attackerSide: "enemy", attackerSlot: 1, defenderSide: "player", defenderSlot: 0, damage: 0 },
       { kind: "shieldBreak", seq: 5, defenderSide: "player", defenderSlot: 0 }

@@ -1,8 +1,8 @@
 [
-  {"id":"poisoned_barbs","name":"Poisoned Barbs","effect":"goblins gain poison"},
-  {"id":"dragon_heart","name":"Dragon Heart","effect":"+2 attack to all dragons"},
-  {"id":"tide_surge","name":"Tide Surge","effect":"naga gain divineShield on spawn"},
-  {"id":"murloc_call","name":"Murloc Call","effect":"murlocs get reborn"},
+  {"id":"grave_venom","name":"Grave Venom","effect":"zombies gain poison"},
+  {"id":"forgeheart","name":"Forgeheart","effect":"+2 attack to all dwarves"},
+  {"id":"glimmer_surge","name":"Glimmer Surge","effect":"fairies gain divineShield on spawn"},
+  {"id":"rootbound_oath","name":"Rootbound Oath","effect":"plants get reborn"},
   {"id":"triple_crown","name":"Triple Crown","effect":"completing a triple adds a free unit one tier higher to your shop"},
   {"id":"golden_anvil","name":"Golden Anvil","effect":"upgrades cost 1 less"},
   {"id":"war_drum","name":"War Drum","effect":"+1 attack to all units each fight"},

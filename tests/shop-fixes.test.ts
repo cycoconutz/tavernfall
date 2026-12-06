@@ -44,35 +44,35 @@ describe("reroll", () => {
 describe("triples", () => {
   it("does not consume a golden copy", () => {
     const s = fresh();
-    s.board = [mk("goblin_scamp", "g1", true), mk("goblin_scamp", "n1"), mk("whelp", "w1")];
-    s.shop = [mk("goblin_scamp", "n2")];
+    s.board = [mk("shambler", "g1", true), mk("shambler", "n1"), mk("pixie", "w1")];
+    s.shop = [mk("shambler", "n2")];
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    const scamps = next.board.filter((u) => u.templateId === "goblin_scamp");
-    expect(scamps.length).toBe(3);
-    expect(scamps.filter((u) => u.golden).length).toBe(1);
+    const copies = next.board.filter((u) => u.templateId === "shambler");
+    expect(copies.length).toBe(3);
+    expect(copies.filter((u) => u.golden).length).toBe(1);
   });
 
   it("places the golden unit in the slot of the first merged copy", () => {
     const s = fresh();
-    s.board = [mk("whelp", "w1"), mk("goblin_scamp", "n1"), mk("drake", "d1"), mk("goblin_scamp", "n2")];
-    s.shop = [mk("goblin_scamp", "n3")];
+    s.board = [mk("pixie", "w1"), mk("shambler", "n1"), mk("moonfae_dancer", "d1"), mk("shambler", "n2")];
+    s.shop = [mk("shambler", "n3")];
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    expect(next.board.map((u) => u.templateId)).toEqual(["whelp", "goblin_scamp", "drake"]);
+    expect(next.board.map((u) => u.templateId)).toEqual(["pixie", "shambler", "moonfae_dancer"]);
     expect(next.board[1].golden).toBe(true);
   });
 
   it("allows a buy on a full board when it completes a triple", () => {
     const s = fresh();
     s.board = [
-      mk("goblin_scamp", "n1"),
-      mk("goblin_scamp", "n2"),
-      mk("whelp", "w1"),
-      mk("whelp", "w2"),
-      mk("drake", "d1"),
-      mk("drake", "d2"),
-      mk("murkfin", "m1")
+      mk("shambler", "n1"),
+      mk("shambler", "n2"),
+      mk("pixie", "w1"),
+      mk("pixie", "w2"),
+      mk("moonfae_dancer", "d1"),
+      mk("moonfae_dancer", "d2"),
+      mk("militia_recruit", "m1")
     ];
-    s.shop = [mk("goblin_scamp", "n3")];
+    s.shop = [mk("shambler", "n3")];
     s.gold = 10;
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     // 7 on board + 1 bought, 3 copies merge into 1 golden.
@@ -82,10 +82,10 @@ describe("triples", () => {
 
   it("still blocks a non-triple buy on a full board", () => {
     const s = fresh();
-    s.board = Array.from({ length: 7 }, (_, i) => mk("whelp", `w${i}`)).map((u, i) =>
-      i < 2 ? u : mk("drake", `d${i}`)
+    s.board = Array.from({ length: 7 }, (_, i) => mk("pixie", `w${i}`)).map((u, i) =>
+      i < 2 ? u : mk("moonfae_dancer", `d${i}`)
     );
-    s.shop = [mk("goblin_scamp", "n3")];
+    s.shop = [mk("shambler", "n3")];
     s.gold = 10;
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(next.board.length).toBe(7);
@@ -112,7 +112,7 @@ describe("draws", () => {
   it("do nothing: no damage, no gold, no relic offer, no win or loss", () => {
     const s = fresh();
     // Two identical taunt walls with no attack cannot kill each other: a draw.
-    const wall = (id: string) => ({ ...mk("goblin_chief", id), attack: 0, health: 5, keywords: [] });
+    const wall = (id: string) => ({ ...mk("iron_guard", id), attack: 0, health: 5, keywords: [] });
     s.board = [wall("p1")];
     s.encounterIndex = 3; // an elite, which would offer relics on a win
     s.encounters[3].enemy = [wall("e1")];
@@ -137,7 +137,7 @@ describe("hero text", () => {
 function drawSetup(encounterIndex: number): GameState {
   const s = fresh();
   // Zero-attack walls cannot kill each other, so the fight ends in a draw.
-  const wall = (id: string) => ({ ...mk("goblin_chief", id), attack: 0, health: 5, keywords: [] });
+  const wall = (id: string) => ({ ...mk("iron_guard", id), attack: 0, health: 5, keywords: [] });
   s.board = [wall("p1")];
   s.encounterIndex = encounterIndex;
   s.encounters[encounterIndex].enemy = [wall("e1")];
@@ -194,8 +194,8 @@ describe("triple crown", () => {
     // after Triple Crown adds its discovered offer.
     const t = fresh();
     t.relicIds = ["triple_crown"];
-    t.board = [mk("goblin_scamp", "a1"), mk("goblin_scamp", "a2")];
-    t.shop = [mk("goblin_scamp", "a3"), ...t.shop];
+    t.board = [mk("shambler", "a1"), mk("shambler", "a2")];
+    t.shop = [mk("shambler", "a3"), ...t.shop];
     const after = reduce(t, { type: "BUY", index: 0 }) as GameState;
     const all = [...after.shop, ...after.board].map((u) => u.instanceId);
     expect(new Set(all).size).toBe(all.length);

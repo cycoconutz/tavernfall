@@ -5,14 +5,14 @@ import { UNIT_TEMPLATES } from "../src/game/units";
 import type { GameState } from "../src/game/state";
 import type { UnitState, UnitTemplate } from "../src/sim/types";
 
-// No shipped unit carries a startEffect yet (the data designer authors
-// those in data/units.json), so the tests register an in-memory template
-// and remove it afterwards. Vitest isolates each test file's module
+// The tests use an in-memory bearer template, independent of the shipped
+// human bearers, so roster tuning never changes these expectations. It is
+// registered here and removed afterwards. Vitest isolates each test file's module
 // registry, so this never reaches other suites.
 const BEARER: UnitTemplate = {
   id: "test_banner_bearer",
   name: "Banner Bearer",
-  tribe: "goblins",
+  tribe: "humans",
   tier: 1,
   attack: 1,
   health: 1,
@@ -61,8 +61,8 @@ describe("boardForCombat startEffect: buff_behind", () => {
   it("buffs allies in later slots only (bearer at slot 0 of 3)", () => {
     const state = makeState([
       unit("b0", BEARER.id, 1, 1),
-      unit("a1", "goblin_scamp", 1, 2),
-      unit("a2", "whelp", 1, 3)
+      unit("a1", "militia_recruit", 1, 2),
+      unit("a2", "pixie", 1, 3)
     ]);
     const board = boardForCombat(state);
 
@@ -75,9 +75,9 @@ describe("boardForCombat startEffect: buff_behind", () => {
 
   it("a bearer mid-row buffs only the units behind it, not the ones ahead", () => {
     const state = makeState([
-      unit("a0", "goblin_scamp", 1, 2),
+      unit("a0", "militia_recruit", 1, 2),
       unit("b1", BEARER.id, 1, 1),
-      unit("a2", "whelp", 1, 3)
+      unit("a2", "pixie", 1, 3)
     ]);
     const board = boardForCombat(state);
 
@@ -92,7 +92,7 @@ describe("boardForCombat startEffect: buff_behind", () => {
     const state = makeState([
       unit("b0", BEARER.id, 1, 1),
       unit("b1", BEARER.id, 1, 1),
-      unit("a2", "goblin_scamp", 1, 2)
+      unit("a2", "militia_recruit", 1, 2)
     ]);
     const board = boardForCombat(state);
 
@@ -106,9 +106,9 @@ describe("boardForCombat startEffect: buff_behind", () => {
 
   it("leaves boards without startEffect units unchanged", () => {
     const state = makeState([
-      unit("a0", "goblin_scamp", 1, 2),
-      unit("a1", "whelp", 2, 3),
-      unit("a2", "goblin_skirmisher", 2, 1)
+      unit("a0", "militia_recruit", 1, 2),
+      unit("a1", "pixie", 2, 3),
+      unit("a2", "shield_dwarf", 2, 1)
     ]);
     // Deep-equal to a fresh clone of the pre-effect board: the relic pass
     // and the startEffect pass are both no-ops here.
@@ -118,8 +118,8 @@ describe("boardForCombat startEffect: buff_behind", () => {
   it("buffs only the combat copies; the GameState board is untouched", () => {
     const state = makeState([
       unit("b0", BEARER.id, 1, 1),
-      unit("a1", "goblin_scamp", 1, 2),
-      unit("a2", "whelp", 1, 3)
+      unit("a1", "militia_recruit", 1, 2),
+      unit("a2", "pixie", 1, 3)
     ]);
     const before = JSON.parse(JSON.stringify(state.board));
 
@@ -138,7 +138,7 @@ describe("boardForCombat startEffect: buff_behind", () => {
     const state = makeState(
       [
         unit("b0", BEARER.id, 1, 1),
-        unit("a1", "goblin_scamp", 1, 2)
+        unit("a1", "militia_recruit", 1, 2)
       ],
       ["war_drum"]
     );

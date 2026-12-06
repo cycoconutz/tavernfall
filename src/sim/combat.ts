@@ -44,7 +44,7 @@ function spawnToken(owner: UnitState[]): number {
   if (owner.length >= 7) return -1;
   owner.push({
     instanceId: `t${owner.length}`,
-    templateId: "murloc_tadpole",
+    templateId: "spawn_token",
     attack: 1,
     health: 1,
     keywords: [],

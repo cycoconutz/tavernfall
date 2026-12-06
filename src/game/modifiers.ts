@@ -13,17 +13,26 @@ export function boardForCombat(state: GameState): UnitState[] {
     const tribe = template?.tribe;
 
     if (relics.has("war_drum")) u.attack += 1;
-    if (relics.has("dragon_heart") && tribe === "dragons") u.attack += 2;
-    if (relics.has("poisoned_barbs") && tribe === "goblins") addKeyword(u, "poison");
-    if (relics.has("tide_surge") && tribe === "naga") addKeyword(u, "divineShield");
-    if (relics.has("murloc_call") && tribe === "murlocs") addKeyword(u, "reborn");
+    if (relics.has("forgeheart") && tribe === "dwarves") u.attack += 2;
+    if (relics.has("grave_venom") && tribe === "zombies") addKeyword(u, "poison");
+    if (relics.has("glimmer_surge") && tribe === "fairies") addKeyword(u, "divineShield");
+    if (relics.has("rootbound_oath") && tribe === "plants") addKeyword(u, "reborn");
   }
 
-  // Start-of-fight positional effects, applied after the relic pass so the
-  // buffs land on the same combat copies. For each unit whose template has a
-  // startEffect, every ally in a later slot gains its attack/health. Slot
-  // order, so a bearer benefits from bearers earlier in the row, never from
-  // itself, and multiple bearers stack. No-op for boards without them.
+  // Start-of-fight effects run after the relic pass so the buffs land on the
+  // same combat copies.
+  applyStartEffects(board);
+  return board;
+}
+
+/**
+ * Start-of-fight positional effects, mutating the given combat copies. For each
+ * unit whose template has a startEffect, every ally in a later slot gains its
+ * attack/health. Slot order, so a bearer benefits from bearers earlier in the
+ * row, never from itself, and multiple bearers stack. Shared by the game and
+ * the balance tooling so both measure the same board.
+ */
+export function applyStartEffects(board: UnitState[]): void {
   for (let i = 0; i < board.length; i++) {
     const effect = findTemplate(board[i].templateId)?.startEffect;
     if (!effect || effect.type !== "buff_behind") continue;
@@ -32,8 +41,6 @@ export function boardForCombat(state: GameState): UnitState[] {
       board[j].health += effect.health;
     }
   }
-
-  return board;
 }
 
 function addKeyword(u: UnitState, k: Keyword): void {

@@ -85,7 +85,7 @@ function buildFrames(log: CombatEvent[], player0: UnitState[], enemy0: UnitState
           for (const s of ev.affectedSlots) {
             const token: UnitState = {
               instanceId: `sum_${ev.seq}`,
-              templateId: "murloc_tadpole",
+              templateId: "spawn_token",
               attack: 1,
               health: 1,
               keywords: [],
