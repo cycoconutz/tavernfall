@@ -3,6 +3,7 @@ import { pushLog } from "./state";
 import type { Action } from "./actions";
 import { startRun, resolveCurrentFight, advance, chooseRelic, canFight } from "./run";
 import { buy, sell, reroll, upgradeTier, toggleFreeze } from "./shop";
+import { parseRunSave } from "./save";
 import { Rng } from "../sim/rng";
 
 export function reduce(state: GameState | null, action: Action): GameState | null {
@@ -10,7 +11,9 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
     case "START":
       return startRun(action.heroId, action.seed);
     case "LOAD":
-      return JSON.parse(action.state) as GameState;
+      // Seed or imported save: same validated path as loadRun. Garbage leaves
+      // the current state untouched.
+      return parseRunSave(action.state) ?? state;
     case "CHOOSE_RELIC": {
       if (!state) return state;
       const next = structuredClone(state);

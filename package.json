@@ -10,7 +10,8 @@
     "test": "vitest --run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "simulate:sample-run": "tsx scripts/simulate-run.ts",
+    "simulate:sample-run": "tsx scripts/simulate-run.ts --single",
+    "simulate": "tsx scripts/simulate-run.ts --batch",
     "balance:report": "tsx scripts/balance-report.ts",
     "art:generate": "node scripts/generate-art.mjs"
   },

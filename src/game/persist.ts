@@ -1,12 +1,17 @@
 import type { GameState } from "./state";
+import { parseRunSave, serializeRun } from "./save";
 
-// v2: five-tribe roster. v1 saves hold template ids that no longer exist, so
-// they are ignored rather than migrated. Phase 0 step 3 adds real versioning.
-const KEY = "tavernfall.run.v2";
+// Versioned saves: the envelope and its schema live in save.ts. This module
+// only owns storage keys and localStorage access.
+export const RUN_SAVE_KEY = "tavernfall.run.v2";
+
+// Phase 5 meta progression (XP, unlocks, run history) will live under this key.
+// Reserved, not built yet.
+export const PROFILE_SAVE_KEY = "tavernfall.profile.v1";
 
 export function saveRun(state: GameState): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    localStorage.setItem(RUN_SAVE_KEY, serializeRun(state));
   } catch {
     // storage unavailable, ignore
   }
@@ -14,13 +19,9 @@ export function saveRun(state: GameState): void {
 
 export function loadRun(): GameState | null {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(RUN_SAVE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameState;
-    if (!Array.isArray(parsed.lastFight)) parsed.lastFight = [];
-    if (typeof parsed.bossBeaten !== "boolean") parsed.bossBeaten = false;
-    if (parsed.nodeResult === undefined) parsed.nodeResult = null;
-    return parsed;
+    return parseRunSave(raw);
   } catch {
     return null;
   }
@@ -28,7 +29,7 @@ export function loadRun(): GameState | null {
 
 export function clearRun(): void {
   try {
-    localStorage.removeItem(KEY);
+    localStorage.removeItem(RUN_SAVE_KEY);
   } catch {
     // ignore
   }
