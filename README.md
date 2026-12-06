@@ -48,6 +48,6 @@ npm run art:generate -- --dry-run
 
 ## Status
 
-Phases 0 (foundations) and 1 (path map) done; next is Phase 2, drafts, shop nodes and the economy. See `docs/ROADMAP.md`.
+Phases 0 to 2 done (foundations, path map, drafts and shop nodes); next is Phase 3, unit abilities and tribe identity. See `docs/ROADMAP.md`.
 
-Working: deterministic positional combat with animated playback, five tribes (`docs/tribes.md`), tavern shop with triples, a seeded 9-row path map (common, elite, rest, treasure, boss) with enemies scaled by row, hero powers (warrior, ranger, mage), relics with game-layer hooks, versioned saves, seed codes, drag and drop ordering, mobile layout, audio and canvas effects, and a run simulator (`npm run simulate`) for balance.
+Working: deterministic positional combat with animated playback, five tribes (`docs/tribes.md`), drafts after every fight, shop nodes with triples and a relic for sale, a seeded 9-row path map (common, elite, rest, treasure, shop, boss) with enemies scaled by row, hero powers (warrior, ranger, mage), relics with game-layer hooks, versioned saves, seed codes, drag and drop ordering, mobile layout, audio and canvas effects, and a run simulator (`npm run simulate`) for balance.
