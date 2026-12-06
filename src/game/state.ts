@@ -30,6 +30,8 @@ export interface GameState {
   lastFight: string[];
   lastFightLog: CombatEvent[];
   stats: { wins: number; losses: number };
+  /** Result of the fight at the current node; null until fought. Reset on advance. */
+  nodeResult: "win" | "loss" | "draw" | null;
   status: "playing" | "won" | "lost";
 }
 

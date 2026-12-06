@@ -65,7 +65,7 @@ export function onTriple(state: GameState, mergedTemplate: UnitTemplate): void {
     const rng = new Rng(state.seed + 4099 + state.purchaseCount * 131);
     const pool = UNIT_TEMPLATES.filter((t) => t.tier === tier);
     const template = pool.length > 0 ? rng.pick(pool) : rng.pick(templatesForTier(tier));
-    state.shop.push(toUnitState(template, `u${state.instanceCounter++}`));
+    state.shop.push(toUnitState(template, `u${++state.instanceCounter}`));
     state.freeBuysLeft++;
     pushLog(state, `Triple Crown: discovered ${template.name} (tier ${tier}) for free`);
   }

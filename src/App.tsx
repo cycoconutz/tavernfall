@@ -3,7 +3,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { reduce } from "./game/reducer";
 import type { GameState } from "./game/state";
 import type { Action } from "./game/actions";
-import { currentEncounter } from "./game/run";
+import { currentEncounter, canFight, canAdvance } from "./game/run";
 import { saveRun, loadRun, clearRun, encodeSeed, decodeSeed } from "./game/persist";
 import { relicLabel } from "./game/relics";
 import { heroPower, heroList } from "./game/heroes";
@@ -35,7 +35,7 @@ export default function App() {
     log: CombatEvent[];
     player: UnitState[];
     enemy: UnitState[];
-    won: boolean;
+    outcome: "player" | "enemy" | "draw";
   } | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const fxRef = useRef<FxCanvasHandle>(null);
@@ -94,13 +94,9 @@ export default function App() {
   }
 
   function fight() {
-    if (!state) return;
+    const encNow = state && currentEncounter(state);
+    if (!state || !encNow || !canFight(state)) return;
     warmUp();
-    const encNow = currentEncounter(state);
-    if (!encNow || encNow.kind === "rest") {
-      dispatch({ type: "FIGHT" });
-      return;
-    }
     // The reducer resolves the fight itself; this pure recomputation with the
     // same inputs yields the identical log for the playback overlay.
     const playerCombat = boardForCombat(state);
@@ -116,7 +112,7 @@ export default function App() {
       log: result.log,
       player: playerCombat,
       enemy: enemyCombat,
-      won: result.winner === "player" || result.winner === "draw"
+      outcome: result.winner
     });
     dispatch({ type: "FIGHT" });
   }
@@ -277,10 +273,10 @@ export default function App() {
               <button onClick={() => dispatch({ type: "REROLL" })}>Reroll (-1)</button>
               <button onClick={() => dispatch({ type: "UPGRADE" })}>Upgrade tier</button>
               <button onClick={() => dispatch({ type: "FREEZE" })}>{state.frozen ? "Unfreeze" : "Freeze"}</button>
-              <button className="primary" onClick={fight}>
+              <button className="primary" onClick={fight} disabled={!canFight(state)}>
                 Fight
               </button>
-              <button onClick={() => dispatch({ type: "ADVANCE" })} disabled={!!state.pendingRelics}>Advance</button>
+              <button onClick={() => dispatch({ type: "ADVANCE" })} disabled={!canAdvance(state)}>Advance</button>
             </div>
             <div className="row" style={{ marginTop: 8 }}>
               {state.shop.map((u, i) => (
@@ -328,7 +324,7 @@ export default function App() {
           log={playback.log}
           player={playback.player}
           enemy={playback.enemy}
-          won={playback.won}
+          outcome={playback.outcome}
           onDone={() => setPlayback(null)}
         />
       )}

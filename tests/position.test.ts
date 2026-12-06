@@ -52,6 +52,7 @@ function makeState(board: UnitState[], relicIds: string[] = []): GameState {
     lastFight: [],
     lastFightLog: [],
     stats: { wins: 0, losses: 0 },
+    nodeResult: null,
     status: "playing"
   };
 }

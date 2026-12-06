@@ -1,7 +1,7 @@
 import type { GameState } from "./state";
 import { pushLog } from "./state";
 import type { Action } from "./actions";
-import { startRun, resolveCurrentFight, advance, chooseRelic } from "./run";
+import { startRun, resolveCurrentFight, advance, chooseRelic, canFight } from "./run";
 import { buy, sell, reroll, upgradeTier, toggleFreeze } from "./shop";
 import { Rng } from "../sim/rng";
 
@@ -44,7 +44,9 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
       return next;
     }
     case "REROLL": {
-      const ok = reroll(next, new Rng(next.seed + next.encounterIndex * 7 + next.board.length));
+      // instanceCounter grows with every generated unit, so each reroll gets a fresh
+      // stream while the same seed and action sequence still replays identically.
+      const ok = reroll(next, new Rng(next.seed + next.encounterIndex * 7 + next.instanceCounter * 131));
       pushLog(next, ok ? "Rerolled shop" : "Reroll failed");
       return next;
     }
@@ -57,6 +59,7 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
       toggleFreeze(next);
       return next;
     case "FIGHT":
+      if (!canFight(next)) return state;
       resolveCurrentFight(next);
       return next;
     case "ADVANCE":

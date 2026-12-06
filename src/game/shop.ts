@@ -17,7 +17,11 @@ function nextId(state: GameState): string {
 }
 
 export function generateShop(state: GameState, rng: Rng): void {
-  if (state.frozen) return;
+  // A freeze holds the shop through exactly one refresh, then expires.
+  if (state.frozen) {
+    state.frozen = false;
+    return;
+  }
   const size = relicShopWidth(state, SHOP_SIZE);
   const out: UnitState[] = [];
   const maxTier = state.tier;
@@ -26,13 +30,21 @@ export function generateShop(state: GameState, rng: Rng): void {
     out.push(toUnitState(template, nextId(state)));
   }
   state.shop = out;
-  state.frozen = false;
+}
+
+const BOARD_SIZE = 7;
+
+/** Non-golden copies of a template on the board; only these merge into a triple. */
+function tripleCopies(state: GameState, templateId: string): UnitState[] {
+  return state.board.filter((u) => u.templateId === templateId && !u.golden);
 }
 
 export function buy(state: GameState, shopIndex: number): boolean {
   const unit = state.shop[shopIndex];
   if (!unit) return false;
-  if (state.board.length >= 7) return false;
+  // A full board still accepts a unit that completes a triple, since the merge frees slots.
+  const completesTriple = !unit.golden && tripleCopies(state, unit.templateId).length >= 2;
+  if (state.board.length >= BOARD_SIZE && !completesTriple) return false;
   const cost = state.freeBuysLeft > 0 ? 0 : BUY_COST;
   if (state.gold < cost) return false;
   state.gold -= cost;
@@ -63,21 +75,13 @@ function applyHeroBuy(state: GameState, template: ReturnType<typeof findTemplate
 }
 
 function tripleUpgrade(state: GameState, templateId: string): void {
-  const copies = state.board.filter((u) => u.templateId === templateId);
-  if (copies.length >= 3) {
-    // remove 3, add golden
-    let removed = 0;
-    state.board = state.board.filter((u) => {
-      if (u.templateId === templateId && removed < 3) {
-        removed++;
-        return false;
-      }
-      return true;
-    });
-    const t = findTemplate(templateId)!;
-    state.board.push(toUnitState(t, `g${state.instanceCounter++}`, true));
-    onTriple(state, t);
-  }
+  const merging = tripleCopies(state, templateId).slice(0, 3);
+  if (merging.length < 3) return;
+  // The golden unit takes the slot of the leftmost merged copy, so positions hold.
+  const t = findTemplate(templateId)!;
+  const golden = toUnitState(t, `g${state.instanceCounter++}`, true);
+  state.board = state.board.flatMap((u) => (u === merging[0] ? [golden] : merging.includes(u) ? [] : [u]));
+  onTriple(state, t);
 }
 
 export function sell(state: GameState, boardIndex: number): boolean {

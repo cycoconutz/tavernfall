@@ -66,6 +66,7 @@ export function startRun(heroId: string, seed: number): GameState {
     lastFight: [],
     lastFightLog: [],
     stats: { wins: 0, losses: 0 },
+    nodeResult: null,
     status: "playing"
   };
   state.log.push(`Run started as ${heroId} (seed ${seed})`);
@@ -89,16 +90,38 @@ export function currentEncounter(state: GameState): Encounter | undefined {
   return state.encounters[state.encounterIndex];
 }
 
+/** A node can be fought once, or again after a draw (a rematch). */
+export function canFight(state: GameState): boolean {
+  const enc = currentEncounter(state);
+  if (state.status !== "playing" || !enc || enc.kind === "rest") return false;
+  return state.nodeResult === null || state.nodeResult === "draw";
+}
+
+/** Rest nodes advance freely; fights need a result, and a boss draw needs a rematch. */
+export function canAdvance(state: GameState): boolean {
+  const enc = currentEncounter(state);
+  if (state.status !== "playing" || !enc || state.pendingRelics) return false;
+  if (enc.kind === "rest") return true;
+  if (state.nodeResult === "draw") return enc.kind !== "boss";
+  return state.nodeResult !== null;
+}
+
 export function resolveCurrentFight(state: GameState): { won: boolean; damageTaken: number; survivors: number } {
   const enc = currentEncounter(state);
   if (!enc || enc.kind === "rest") return { won: true, damageTaken: 0, survivors: 0 };
   const rng = new Rng(state.seed + state.encounterIndex * 101);
   const playerBoard = boardForCombat(state);
   const result = combat({ player: playerBoard, enemy: cloneBoard(enc.enemy), seed: Math.floor(rng.next() * 1e9), ...combatFlagsForRelics(state.relicIds) });
-  const won = result.winner === "player" || result.winner === "draw";
-  pushLog(state, `${enc.label}: ${won ? "win" : "loss"} in ${result.rounds} attacks`);
+  const won = result.winner === "player";
+  const outcome = won ? "win" : result.winner === "draw" ? "draw" : "loss";
+  pushLog(state, `${enc.label}: ${outcome} in ${result.rounds} attacks`);
   state.lastFight = result.events.slice(-70);
   state.lastFightLog = result.log;
+
+  state.nodeResult = outcome;
+
+  // Draws do nothing for now: no damage, no rewards, no stats. Revisit in balancing.
+  if (result.winner === "draw") return { won: false, damageTaken: 0, survivors: result.enemySurvivors.length };
 
   if (won) {
     state.stats.wins++;
@@ -111,14 +134,15 @@ export function resolveCurrentFight(state: GameState): { won: boolean; damageTak
       state.bossBeaten = true;
       state.status = "won";
     }
-  } else {
-    state.stats.losses++;
-    const damage = Math.min(10, result.enemySurvivors.reduce((s, u) => s + u.attack, 0) || 3);
-    state.health = Math.max(0, state.health - damage);
-    pushLog(state, `Took ${damage} damage (${result.enemySurvivors.length} enemies survived)`);
-    if (state.health <= 0) state.status = "lost";
+    return { won, damageTaken: 0, survivors: 0 };
   }
-  return { won, damageTaken: won ? 0 : Math.min(10, result.enemySurvivors.reduce((s, u) => s + u.attack, 0) || 3), survivors: result.enemySurvivors.length };
+
+  state.stats.losses++;
+  const damage = Math.min(10, result.enemySurvivors.reduce((s, u) => s + u.attack, 0) || 3);
+  state.health = Math.max(0, state.health - damage);
+  pushLog(state, `Took ${damage} damage (${result.enemySurvivors.length} enemies survived)`);
+  if (state.health <= 0) state.status = "lost";
+  return { won, damageTaken: damage, survivors: result.enemySurvivors.length };
 }
 
 const ALL_RELICS: string[] = (relicsJson as { id: string }[]).map((r) => r.id);
@@ -138,8 +162,9 @@ export function chooseRelic(state: GameState, relicId: string): boolean {
 }
 
 export function advance(state: GameState): void {
-  if (state.status !== "playing") return;
+  if (!canAdvance(state)) return;
   const enc = currentEncounter(state);
+  state.nodeResult = null;
   if (enc?.kind === "rest") {
     state.health = Math.min(state.maxHealth, state.health + 8);
   }

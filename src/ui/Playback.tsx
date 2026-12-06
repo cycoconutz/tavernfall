@@ -27,7 +27,7 @@ interface Props {
   log: CombatEvent[];
   player: UnitState[];
   enemy: UnitState[];
-  won: boolean;
+  outcome: "player" | "enemy" | "draw";
   onDone: () => void;
 }
 
@@ -128,7 +128,7 @@ function buildFrames(log: CombatEvent[], player0: UnitState[], enemy0: UnitState
   return frames;
 }
 
-export function Playback({ log, player, enemy, won, onDone }: Props) {
+export function Playback({ log, player, enemy, outcome, onDone }: Props) {
   const frames = useMemo(() => buildFrames(log, player, enemy), [log, player, enemy]);
   const [frameIdx, setFrameIdx] = useState(0);
   const [banner, setBanner] = useState<string | null>(null);
@@ -164,9 +164,9 @@ export function Playback({ log, player, enemy, won, onDone }: Props) {
 
   function finish(): void {
     if (banner !== null) return;
-    setBanner(won ? "Victory!" : "Defeat...");
-    if (won) sfx.victory();
-    else sfx.defeat();
+    setBanner(outcome === "player" ? "Victory!" : outcome === "draw" ? "Draw" : "Defeat...");
+    if (outcome === "player") sfx.victory();
+    else if (outcome === "enemy") sfx.defeat();
     window.setTimeout(() => {
       if (!skipRef.current) onDone();
     }, 900);

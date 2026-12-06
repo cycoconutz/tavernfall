@@ -17,6 +17,7 @@ export function loadRun(): GameState | null {
     const parsed = JSON.parse(raw) as GameState;
     if (!Array.isArray(parsed.lastFight)) parsed.lastFight = [];
     if (typeof parsed.bossBeaten !== "boolean") parsed.bossBeaten = false;
+    if (parsed.nodeResult === undefined) parsed.nodeResult = null;
     return parsed;
   } catch {
     return null;
