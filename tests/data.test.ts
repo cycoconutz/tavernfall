@@ -81,15 +81,34 @@ describe("game data", () => {
   it("defines every hook-driven relic", () => {
     const ids = (relics as any[]).map((r: any) => r.id);
     for (const id of [
-      "golden_anvil", // upgrade cost hook
+      "hagglers_charm", // unit price hook
       "crystal_lens", // shop width hook
       "triple_crown", // on-triple hook
-      "deep_forge",
+      "bounty_ledger", // win gold hook
       "grand_bazaar",
       "barkeeps_tip"
     ]) {
       expect(ids).toContain(id);
     }
+  });
+
+  it("no longer ships the upgrade-discount relics", () => {
+    const ids = (relics as any[]).map((r: any) => r.id);
+    expect(ids).not.toContain("golden_anvil");
+    expect(ids).not.toContain("deep_forge");
+  });
+
+  it("gives every hero a starting board of known units", () => {
+    const unitIds = new Set((units as any[]).map((u) => u.id));
+    for (const hero of heroes as any[]) {
+      expect(Array.isArray(hero.startingBoard)).toBe(true);
+      expect(hero.startingBoard.length).toBeGreaterThanOrEqual(2);
+      for (const id of hero.startingBoard) expect(unitIds.has(id)).toBe(true);
+    }
+    const byId = new Map((heroes as any[]).map((h) => [h.id, h]));
+    expect(byId.get("warrior").startingBoard).toEqual(["militia_recruit", "shield_dwarf"]);
+    expect(byId.get("ranger").startingBoard).toEqual(["pixie", "dewdrop_sprite"]);
+    expect(byId.get("mage").startingBoard).toEqual(["shambler", "grave_crawler"]);
   });
 
   it("names the four tribe relics for their new tribes", () => {
@@ -120,6 +139,7 @@ describe("bosses", () => {
       if (currentEncounter(state)?.kind !== "boss") {
         state.nodeResult = "win";
         state.pendingRelics = null;
+        state.pendingDraft = null;
       }
     }
     const bossEncounter = currentEncounter(state)!;

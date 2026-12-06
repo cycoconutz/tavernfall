@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { reduce } from "../src/game/reducer";
 import { findTemplate, toUnitState } from "../src/game/units";
 import { reachableNodes } from "../src/game/run";
+import { unitPrice } from "../src/game/shop";
+import { onTriple } from "../src/game/relics";
 import type { MapNode } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 
@@ -42,12 +44,19 @@ function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
   return s;
 }
 
+/** Stand at a shop node with plenty of gold to spend. */
+function atShop(gold = 20): GameState {
+  const s = walkTo(fresh(), "shop");
+  s.gold = gold;
+  return s;
+}
+
 function mk(templateId: string, instanceId: string) {
   return toUnitState(findTemplate(templateId)!, instanceId);
 }
 
 function withTripleSetup(relicIds: string[], templateId: string): GameState {
-  const s = fresh();
+  const s = atShop();
   s.relicIds = relicIds;
   s.board = [mk(templateId, "a1"), mk(templateId, "a2")];
   s.shop = [mk(templateId, "a3")];
@@ -55,36 +64,47 @@ function withTripleSetup(relicIds: string[], templateId: string): GameState {
 }
 
 describe("framework", () => {
-  it("starts a run with a map and a shop", () => {
+  it("starts a run with a map, the hero's starting board and no shop", () => {
     const s = fresh();
     expect(s.status).toBe("playing");
     expect(s.map.nodes.length).toBeGreaterThan(0);
     expect(s.encounters).toHaveLength(0);
     expect(s.encounterIndex).toBe(-1);
     expect(reachableNodes(s).length).toBeGreaterThan(0);
-    expect(s.shop.length).toBeGreaterThan(0);
+    expect(s.gold).toBe(5);
+    expect(s.shop).toHaveLength(0);
+    expect(s.board.map((u) => u.templateId)).toEqual(["militia_recruit", "shield_dwarf"]);
     expect(s.health).toBe(30);
   });
 
-  it("buying spends gold and adds to the board", () => {
-    const s = fresh();
+  it("buying at a shop spends gold and adds to the board", () => {
+    const s = atShop();
     const gold = s.gold;
+    const unit = s.shop[0];
+    const cost = unitPrice(s, unit);
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    expect(next.board.length).toBe(1);
-    expect(next.gold).toBe(gold - 3);
+    expect(next.board.length).toBe(s.board.length + 1);
+    expect(next.gold).toBe(gold - cost);
+  });
+
+  it("does not sell the tavern away from a shop node", () => {
+    const s = fresh();
+    const buy = reduce(s, { type: "BUY", index: 0 }) as GameState;
+    expect(buy.gold).toBe(s.gold);
+    expect(buy.board).toEqual(s.board);
   });
 
   it("is immutable: original state is unchanged", () => {
-    const s = fresh();
+    const s = atShop();
     const before = JSON.stringify(s);
     reduce(s, { type: "BUY", index: 0 });
     expect(JSON.stringify(s)).toBe(before);
   });
 
   it("serialises cleanly (no Set)", () => {
-    const s = fresh();
+    const s = atShop();
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    expect(next.board.length).toBe(1);
+    expect(next.board.length).toBe(s.board.length + 1);
     const round = JSON.parse(JSON.stringify(next)) as GameState;
     expect(round.board[0].keywords).toBeInstanceOf(Array);
   });
@@ -112,123 +132,96 @@ describe("framework", () => {
 });
 
 describe("relic hooks", () => {
-  it("golden anvil makes upgrades cost 1 less", () => {
-    const plain = reduce(fresh(), { type: "UPGRADE" }) as GameState;
-    expect(plain.tier).toBe(2);
-    expect(plain.gold).toBe(5); // 10 - 5, no relic
-
-    const s = fresh();
-    s.relicIds = ["golden_anvil"];
-    const next = reduce(s, { type: "UPGRADE" }) as GameState;
-    expect(next.tier).toBe(2);
-    expect(next.gold).toBe(6); // 10 - 4
-  });
-
-  it("deep forge makes upgrades cost 2 less and stacks with golden anvil", () => {
-    const s = fresh();
-    s.relicIds = ["deep_forge"];
-    const next = reduce(s, { type: "UPGRADE" }) as GameState;
-    expect(next.tier).toBe(2);
-    expect(next.gold).toBe(7); // 10 - 3
-
-    const stacked = fresh();
-    stacked.relicIds = ["golden_anvil", "deep_forge"];
-    const stackedNext = reduce(stacked, { type: "UPGRADE" }) as GameState;
-    expect(stackedNext.gold).toBe(8); // 10 - 2
-  });
-
-  it("discounted upgrades still respect the gold check", () => {
-    const s = fresh();
-    s.relicIds = ["deep_forge"];
-    s.gold = 2;
-    const tooPoor = reduce(s, { type: "UPGRADE" }) as GameState;
-    expect(tooPoor.tier).toBe(1);
-    expect(tooPoor.gold).toBe(2);
-    expect(tooPoor.log[tooPoor.log.length - 1]).toBe("Upgrade failed");
-
-    s.gold = 3;
-    const just = reduce(s, { type: "UPGRADE" }) as GameState;
-    expect(just.tier).toBe(2);
-    expect(just.gold).toBe(0);
-  });
-
   it("crystal lens widens the shop to 5 and grand bazaar to 6", () => {
-    expect(fresh().shop).toHaveLength(4); // base width, also at run start
+    expect(atShop().shop).toHaveLength(4); // base width
 
-    const lens = fresh();
+    const lens = atShop();
     lens.relicIds = ["crystal_lens"];
     expect((reduce(lens, { type: "REROLL" }) as GameState).shop).toHaveLength(5);
 
-    const bazaar = fresh();
+    const bazaar = atShop();
     bazaar.relicIds = ["grand_bazaar"];
     expect((reduce(bazaar, { type: "REROLL" }) as GameState).shop).toHaveLength(6);
 
-    const both = fresh();
+    const both = atShop();
     both.relicIds = ["crystal_lens", "grand_bazaar"];
     expect((reduce(both, { type: "REROLL" }) as GameState).shop).toHaveLength(6); // widest wins
   });
 
-  it("triple crown grants one free higher-tier offer per completed triple", () => {
+  it("triple crown adds a unit one tier higher to the board", () => {
     const s = withTripleSetup(["triple_crown"], "shambler"); // tier 1
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
 
-    // the three copies merged into one golden
-    expect(next.board).toHaveLength(1);
-    expect(next.board[0].templateId).toBe("shambler");
+    // the three copies merged into one golden, and the reward joined the board
+    expect(findTemplate(next.board[0].templateId)!.tier).toBe(1);
     expect(next.board[0].golden).toBe(true);
-
-    // the reward fired exactly once: one discovered offer, one free buy
-    expect(next.shop).toHaveLength(1);
-    expect(findTemplate(next.shop[0].templateId)!.tier).toBe(2); // one above the merged tier
-    expect(next.freeBuysLeft).toBe(1);
+    expect(next.board).toHaveLength(2);
+    expect(next.board[1].golden).toBe(false);
+    expect(findTemplate(next.board[1].templateId)!.tier).toBe(2); // one above the merged tier
+    expect(next.shop).toHaveLength(0);
     expect(next.log.filter((l) => l.startsWith("Triple Crown:"))).toHaveLength(1);
 
     // a second triple fires the reward again (once per triple, not once per run)
     next.shop = [mk("pixie", "a4")];
-    next.board.push(mk("pixie", "a5"), mk("pixie", "a6"));
+    next.board = [mk("pixie", "a5"), mk("pixie", "a6")];
     const again = reduce(next, { type: "BUY", index: 0 }) as GameState;
-    expect(again.shop).toHaveLength(1);
-    expect(findTemplate(again.shop[0].templateId)!.tier).toBe(2); // pixie is tier 1
+    expect(again.board).toHaveLength(2);
+    expect(findTemplate(again.board[1].templateId)!.tier).toBe(2); // pixie is tier 1
     expect(again.log.filter((l) => l.startsWith("Triple Crown:"))).toHaveLength(2);
+  });
+
+  it("triple crown pays 3 gold when the board is full", () => {
+    const s = atShop();
+    s.relicIds = ["triple_crown"];
+    s.board = ["pixie", "shambler", "dewdrop_sprite", "grave_crawler", "militia_recruit", "shield_dwarf", "rootling"].map(
+      (id, i) => mk(id, `b${i}`)
+    );
+    const gold = s.gold;
+    onTriple(s, findTemplate("shambler")!);
+    expect(s.gold).toBe(gold + 3);
+    expect(s.board).toHaveLength(7);
   });
 
   it("no triple reward without the relic or without a completed triple", () => {
     // merge happens, but no reward without the relic
     const bare = reduce(withTripleSetup([], "shambler"), { type: "BUY", index: 0 }) as GameState;
-    expect(bare.board[0].golden).toBe(true);
+    expect(bare.board.some((u) => u.golden)).toBe(true);
+    expect(bare.board).toHaveLength(1);
     expect(bare.shop).toHaveLength(0);
-    expect(bare.freeBuysLeft).toBe(0);
     expect(bare.log.some((l) => l.startsWith("Triple Crown:"))).toBe(false);
 
     // relic held, but a buy that completes no triple fires nothing
-    const s = fresh();
+    const s = atShop();
     s.relicIds = ["triple_crown"];
     s.board = [mk("shambler", "a1")];
     s.shop = [mk("pixie", "a2")];
     const noTriple = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(noTriple.shop).toHaveLength(0);
-    expect(noTriple.freeBuysLeft).toBe(0);
+    expect(noTriple.board).toHaveLength(2);
     expect(noTriple.log.some((l) => l.startsWith("Triple Crown:"))).toBe(false);
   });
 
-  it("triple crown caps the discovered offer at tier 6", () => {
-    // rotcrown is tier 6, so the offer stays at the max tier
+  it("triple crown caps the added unit at tier 6", () => {
+    // rotcrown is tier 6, so the reward stays at the max tier
     const s = withTripleSetup(["triple_crown"], "rotcrown");
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    expect(next.shop).toHaveLength(1);
-    expect(findTemplate(next.shop[0].templateId)!.tier).toBe(6);
+    expect(next.board).toHaveLength(2);
+    expect(findTemplate(next.board[1].templateId)!.tier).toBe(6);
   });
 
   it("barkeep's tip pays 5 gold once per completed triple", () => {
     const s = withTripleSetup(["barkeeps_tip"], "shambler");
+    const gold = s.gold;
+    const cost = unitPrice(s, s.shop[0]);
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
-    expect(next.gold).toBe(10 - 3 + 5); // buy costs 3, the tip pays 5
+    expect(next.gold).toBe(gold - cost + 5);
     expect(next.log.filter((l) => l.startsWith("Barkeep's Tip:"))).toHaveLength(1);
 
     next.shop = [mk("pixie", "a4")];
-    next.board.push(mk("pixie", "a5"), mk("pixie", "a6"));
+    next.board = [mk("pixie", "a5"), mk("pixie", "a6")];
+    const pixieCost = unitPrice(next, next.shop[0]);
     const again = reduce(next, { type: "BUY", index: 0 }) as GameState;
-    expect(again.gold).toBe(next.gold - 3 + 5);
+    expect(again.gold).toBe(next.gold - pixieCost + 5);
     expect(again.log.filter((l) => l.startsWith("Barkeep's Tip:"))).toHaveLength(2);
   });
 
@@ -239,7 +232,7 @@ describe("relic hooks", () => {
     };
     const a = run();
     const b = run();
-    expect(a.shop[0].templateId).toBe(b.shop[0].templateId);
+    expect(a.board[1].templateId).toBe(b.board[1].templateId);
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 });

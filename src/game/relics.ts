@@ -1,7 +1,7 @@
 import relicsJson from "../../data/relics.json";
 import { Rng } from "../sim/rng";
 import { UNIT_TEMPLATES, templatesForTier, toUnitState } from "./units";
-import { pushLog } from "./state";
+import { BOARD_SIZE, pushLog } from "./state";
 import type { GameState } from "./state";
 import type { UnitTemplate } from "../sim/types";
 
@@ -28,19 +28,31 @@ export function relicLabel(id: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Relic hooks. The game layer (shop flow) calls these; relic ids stay here so
-// the raw engine never names a relic. All randomness follows the seeded Rng
-// pattern: run seed plus a per-action offset, so a seed replays identically.
+// Relic hooks. The game layer (shop and run flow) calls these; relic ids stay
+// here so the raw engine never names a relic. All randomness follows the seeded
+// Rng pattern: run seed plus a per-action offset, so a seed replays identically.
 // ---------------------------------------------------------------------------
 
 const MAX_TIER = 6;
 
-/** Gold cost of a tavern tier upgrade after relic discounts (minimum 1). */
-export function relicUpgradeCost(state: GameState, base: number): number {
-  let cost = base;
-  if (state.relicIds.includes("golden_anvil")) cost -= 1;
-  if (state.relicIds.includes("deep_forge")) cost -= 2;
-  return Math.max(1, cost);
+/** Gold cost of the one relic a shop node offers. */
+export const RELIC_PRICE = 7;
+
+/** Gold added to each won fight by Bounty Ledger. */
+export function relicWinGoldBonus(state: GameState): number {
+  return state.relicIds.includes("bounty_ledger") ? 2 : 0;
+}
+
+/** Shop unit price after relic effects: Haggler's Charm takes 1 off, minimum 1. */
+export function relicUnitPrice(state: GameState, base: number): number {
+  const discounted = state.relicIds.includes("hagglers_charm") ? base - 1 : base;
+  return Math.max(1, discounted);
+}
+
+/** One relic the player does not own, or null when every relic is already held. */
+export function rollShopRelic(state: GameState, rng: Rng): string | null {
+  const pool = allRelics().filter((r) => !state.relicIds.includes(r.id));
+  return pool.length > 0 ? rng.pick(pool).id : null;
 }
 
 /** Number of units the shop offers after relic effects; the widest relic wins. */
@@ -53,21 +65,24 @@ export function relicShopWidth(state: GameState, base: number): number {
 
 /**
  * Fires once whenever a triple completes and merges into a golden unit.
- * Triple Crown: pushes a free offer one tier above the merged unit (capped at
- * tier 6) into the shop. The "free" rides the existing freeBuysLeft counter,
- * so taking the discovered offer costs no gold.
+ * Triple Crown: adds a unit one tier higher (capped at tier 6) to the board,
+ * or pays 3 gold when the board has no room.
  * Barkeep's Tip: pays 5 gold per completed triple.
  */
 export function onTriple(state: GameState, mergedTemplate: UnitTemplate): void {
   const relics = new Set(state.relicIds);
   if (relics.has("triple_crown")) {
     const tier = Math.min(mergedTemplate.tier + 1, MAX_TIER);
-    const rng = new Rng(state.seed + 4099 + state.purchaseCount * 131);
+    const rng = new Rng((state.seed + 4099 + state.instanceCounter * 131) >>> 0);
     const pool = UNIT_TEMPLATES.filter((t) => t.tier === tier);
     const template = pool.length > 0 ? rng.pick(pool) : rng.pick(templatesForTier(tier));
-    state.shop.push(toUnitState(template, `u${++state.instanceCounter}`));
-    state.freeBuysLeft++;
-    pushLog(state, `Triple Crown: discovered ${template.name} (tier ${tier}) for free`);
+    if (state.board.length < BOARD_SIZE) {
+      state.board.push(toUnitState(template, `u${++state.instanceCounter}`));
+      pushLog(state, `Triple Crown: added ${template.name} (tier ${tier})`);
+    } else {
+      state.gold += 3;
+      pushLog(state, "Triple Crown: board full, +3 gold");
+    }
   }
   if (relics.has("barkeeps_tip")) {
     state.gold += 5;

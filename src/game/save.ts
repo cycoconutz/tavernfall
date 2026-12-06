@@ -9,7 +9,7 @@ import relicsJson from "../../data/relics.json";
 // envelope existed (a bare GameState at the run key) are read as the current
 // version, since that is where the key already pointed when versioning landed.
 
-export const CURRENT_SAVE_VERSION = 3;
+export const CURRENT_SAVE_VERSION = 4;
 
 // --- schemas -------------------------------------------------------------
 
@@ -83,7 +83,7 @@ export const combatEventSchema = z.discriminatedUnion("kind", [
   })
 ]);
 
-export const nodeKindSchema = z.enum(["common", "elite", "rest", "treasure", "boss"]);
+export const nodeKindSchema = z.enum(["common", "elite", "rest", "treasure", "shop", "boss"]);
 
 export const mapNodeSchema = z.object({
   id: z.string(),
@@ -107,17 +107,20 @@ export const encounterSchema = z.object({
   enemy: z.array(unitStateSchema)
 });
 
+export const bundleSchema = z.object({
+  theme: z.enum(["tribe", "keyword", "strong"]),
+  label: z.string(),
+  units: z.array(unitStateSchema)
+});
+
 export const gameStateSchema = z.object({
   heroId: z.string(),
   health: z.number(),
   maxHealth: z.number(),
   gold: z.number(),
-  tier: z.number(),
   shop: z.array(unitStateSchema),
   board: z.array(unitStateSchema),
   frozen: z.boolean(),
-  purchaseCount: z.number(),
-  freeBuysLeft: z.number(),
   instanceCounter: z.number(),
   seed: z.number(),
   map: runMapSchema,
@@ -125,6 +128,8 @@ export const gameStateSchema = z.object({
   encounters: z.array(encounterSchema),
   relicIds: z.array(z.string()),
   pendingRelics: z.array(z.string()).nullable(),
+  pendingDraft: z.array(bundleSchema).nullable().default(null),
+  shopRelic: z.string().nullable().default(null),
   log: z.array(z.string()),
   bossBeaten: z.boolean().default(false),
   lastFight: z.array(z.string()).default([]),
@@ -150,8 +155,10 @@ export type Migrations = Record<number, (raw: unknown) => unknown>;
  * Keyed by the version being stepped *from*. Version 1 predates the five-tribe
  * roster and holds template ids that no longer exist, so it has no migration.
  * Version 2 holds the old linear encounter list with no map, which cannot be
- * repaired without inventing a path, so it has no migration either. Saves from
- * both are discarded and the player starts fresh.
+ * repaired without inventing a path, so it has no migration either. Version 3
+ * has a tavern tier and no drafts or shop nodes, which Phase 2 replaced
+ * outright, so it has no migration. Saves from all three are discarded and the
+ * player starts fresh.
  */
 export const migrations: Migrations = {};
 
@@ -165,6 +172,8 @@ const KNOWN_RELIC_IDS = new Set((relicsJson as { id: string }[]).map((r) => r.id
 /** Cheap structural sanity beyond the schema; an impossible state starts fresh. */
 function stateIsConsistent(state: GameState): boolean {
   if (state.encounterIndex < -1 || state.encounterIndex > state.encounters.length - 1) return false;
+  // A draft only follows a fight, so it needs an entered node.
+  if (state.pendingDraft && state.encounterIndex < 0) return false;
   if (state.status === "playing" && state.health <= 0) return false;
   return mapIsConsistent(state);
 }
@@ -199,10 +208,12 @@ function referencesAreKnown(state: GameState): boolean {
   const units = [
     ...state.board,
     ...state.shop,
-    ...state.encounters.flatMap((e) => e.enemy)
+    ...state.encounters.flatMap((e) => e.enemy),
+    ...(state.pendingDraft ?? []).flatMap((bundle) => bundle.units)
   ];
   if (units.some((u) => !KNOWN_TEMPLATE_IDS.has(u.templateId))) return false;
   const relics = [...state.relicIds, ...(state.pendingRelics ?? [])];
+  if (state.shopRelic) relics.push(state.shopRelic);
   return relics.every((id) => KNOWN_RELIC_IDS.has(id));
 }
 

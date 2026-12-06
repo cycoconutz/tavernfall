@@ -1,5 +1,5 @@
 import { Rng } from "../sim/rng";
-import { UNIT_TEMPLATES, BOSS_TEMPLATES, toUnitState } from "./units";
+import { UNIT_TEMPLATES, BOSS_TEMPLATES, toUnitState, findTemplate } from "./units";
 import type { GameState, Encounter } from "./state";
 import type { MapNode, NodeKind } from "./map";
 import { generateMap, findNode, nodesInRow } from "./map";
@@ -7,6 +7,9 @@ import { pushLog } from "./state";
 import { generateShop } from "./shop";
 import { combat, cloneBoard } from "../sim/combat";
 import { boardForCombat, applyMagePostWin, combatFlagsForRelics } from "./modifiers";
+import { makeDraft, offerMaxTier } from "./draft";
+import { relicWinGoldBonus } from "./relics";
+import { heroStartingBoard } from "./heroes";
 import type { Tribe, UnitState } from "../sim/types";
 import relicsJson from "../../data/relics.json";
 
@@ -21,6 +24,13 @@ const TRIBE_TEXT: Record<Tribe, { adj: string; noun: string }> = {
 };
 
 const FIGHT_KINDS = new Set<NodeKind>(["common", "elite", "boss"]);
+
+/** Gold the player starts a run with. The shop is the only place to spend it. */
+export const START_GOLD = 5;
+/** Gold won per fight, by node kind. */
+const WIN_GOLD: Record<"common" | "elite" | "boss", number> = { common: 3, elite: 5, boss: 5 };
+/** Gold for a loss: a little so a bad start is not a dead end. */
+export const LOSS_GOLD = 1;
 
 function clamp(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, value));
@@ -39,17 +49,13 @@ function themeForNode(seed: number, row: number, col: number): Tribe {
   return nodeRng(seed, row, col).theme;
 }
 
-/**
- * Units fighting alongside the boss. Interim values: the player economy only
- * reaches about tier 2 to 3 by the boss until Phase 2 reworks it, so retune
- * this with `npm run simulate` after that.
- */
 export const REST_HEAL = 8;
 /** Log prefixes the map screen reads to explain a node that had no fight. */
 export const REST_LOG = "Rested";
 export const TREASURE_EMPTY_LOG = "The cache is empty";
 
-const BOSS_ESCORT = { count: 4, minTier: 2, maxTier: 4 };
+/** Units fighting alongside the boss. Tuned with `npm run simulate` (Phase 2). */
+const BOSS_ESCORT = { count: 4, minTier: 4, maxTier: 6 };
 
 /**
  * Enemy board for a map node, scaled by row and kind and built from the node's
@@ -59,7 +65,7 @@ const BOSS_ESCORT = { count: 4, minTier: 2, maxTier: 4 };
 export function enemyBoard(seed: number, row: number, col: number, kind: NodeKind): UnitState[] {
   if (!FIGHT_KINDS.has(kind)) return [];
   const { rng, theme } = nodeRng(seed, row, col);
-  const commonCount = Math.min(6, 2 + Math.floor(row / 2));
+  const commonCount = Math.min(6, 3 + Math.floor(row / 2));
   const commonMaxTier = clamp(1 + Math.floor((row * 5) / 7), 1, 6);
 
   if (kind === "boss") {
@@ -94,6 +100,7 @@ function nodeLabel(node: MapNode, theme: Tribe): string {
   if (node.kind === "boss") return "Marrowmaw";
   if (node.kind === "rest") return "Campfire";
   if (node.kind === "treasure") return "Treasure Cache";
+  if (node.kind === "shop") return "Tavern";
   const text = TRIBE_TEXT[theme];
   return node.kind === "elite" ? `Elite ${text.adj} ${text.noun}` : `${text.adj} ${text.noun}`;
 }
@@ -111,18 +118,21 @@ function buildEncounter(state: GameState, node: MapNode): Encounter {
 }
 
 export function startRun(heroId: string, seed: number): GameState {
+  const board: UnitState[] = [];
+  for (const templateId of heroStartingBoard(heroId)) {
+    const template = findTemplate(templateId);
+    if (template) board.push(toUnitState(template, `u${board.length + 1}`));
+  }
+
   const state: GameState = {
     heroId,
     health: 30,
     maxHealth: 30,
-    gold: 10,
-    tier: 1,
+    gold: START_GOLD,
     shop: [],
-    board: [],
+    board,
     frozen: false,
-    purchaseCount: 0,
-    freeBuysLeft: 0,
-    instanceCounter: 0,
+    instanceCounter: board.length,
     seed,
     map: generateMap(seed),
     encounters: [],
@@ -130,6 +140,8 @@ export function startRun(heroId: string, seed: number): GameState {
     relicIds: [],
     bossBeaten: false,
     pendingRelics: null,
+    pendingDraft: null,
+    shopRelic: null,
     log: [],
     lastFight: [],
     lastFightLog: [],
@@ -138,8 +150,6 @@ export function startRun(heroId: string, seed: number): GameState {
     status: "playing"
   };
   state.log.push(`Run started as ${heroId} (seed ${seed})`);
-
-  generateShop(state, new Rng(seed + 13));
   return state;
 }
 
@@ -154,11 +164,15 @@ export function canFight(state: GameState): boolean {
   return state.nodeResult === null || state.nodeResult === "draw";
 }
 
-/** Rest and treasure nodes resolve on entry; fights need a result, and a boss draw needs a rematch. */
+/**
+ * Rest, treasure and shop nodes resolve on entry; fights need a result, and a
+ * boss draw needs a rematch. A pending relic or draft blocks travel: relic
+ * first, then draft.
+ */
 export function canAdvance(state: GameState): boolean {
   const enc = currentEncounter(state);
-  if (state.status !== "playing" || !enc || state.pendingRelics) return false;
-  if (enc.kind === "rest" || enc.kind === "treasure") return true;
+  if (state.status !== "playing" || !enc || state.pendingRelics || state.pendingDraft) return false;
+  if (enc.kind === "rest" || enc.kind === "treasure" || enc.kind === "shop") return true;
   if (state.nodeResult === "draw") return enc.kind !== "boss";
   return state.nodeResult !== null;
 }
@@ -175,7 +189,10 @@ export function reachableNodes(state: GameState): MapNode[] {
   return node.next.map((id) => findNode(state.map, id)).filter((n): n is MapNode => n !== undefined);
 }
 
-/** Enter a reachable node: build its enemy now, refresh the shop and reset the result. */
+/**
+ * Enter a reachable node: build its enemy now, roll the shop if it is a shop
+ * node, and reset the result. Fight nodes never generate a shop.
+ */
 export function chooseNode(state: GameState, nodeId: string): boolean {
   const node = reachableNodes(state).find((n) => n.id === nodeId);
   if (!node) return false;
@@ -184,6 +201,7 @@ export function chooseNode(state: GameState, nodeId: string): boolean {
   state.encounters.push(enc);
   state.encounterIndex = state.encounters.length - 1;
   state.nodeResult = null;
+  state.pendingDraft = null;
   pushLog(state, `Entered ${enc.label} (${node.kind})`);
 
   if (node.kind === "treasure") {
@@ -200,10 +218,15 @@ export function chooseNode(state: GameState, nodeId: string): boolean {
     pushLog(state, `${REST_LOG}: healed ${state.health - before}`);
   }
 
-  // Only fight nodes show the tavern. Rolling a shop elsewhere would spend a
-  // freeze on a shop the player never sees.
-  if (FIGHT_KINDS.has(node.kind)) generateShop(state, new Rng(state.seed + state.encounterIndex * 17));
+  // The tavern exists only at shop nodes. Its offer tier follows the row.
+  if (node.kind === "shop") {
+    generateShop(state, new Rng(state.seed + state.encounterIndex * 17), offerMaxTier(node.row), true);
+  }
   return true;
+}
+
+function winGold(kind: "common" | "elite" | "boss"): number {
+  return WIN_GOLD[kind];
 }
 
 export function resolveCurrentFight(state: GameState): { won: boolean; damageTaken: number; survivors: number } {
@@ -219,13 +242,14 @@ export function resolveCurrentFight(state: GameState): { won: boolean; damageTak
   state.lastFightLog = result.log;
 
   state.nodeResult = outcome;
+  let damageTaken = 0;
 
-  // Draws do nothing for now: no damage, no rewards, no stats. Revisit in balancing.
+  // Draws do nothing for now: no damage, no rewards, no draft, no stats. Revisit in balancing.
   if (result.winner === "draw") return { won: false, damageTaken: 0, survivors: result.enemySurvivors.length };
 
   if (won) {
     state.stats.wins++;
-    state.gold += enc.kind === "elite" ? 5 : enc.kind === "boss" ? 8 : 4;
+    state.gold += winGold(enc.kind as "common" | "elite" | "boss") + relicWinGoldBonus(state);
     applyMagePostWin(state);
     if (enc.kind === "elite") {
       const offered = offerRelics(state);
@@ -235,17 +259,32 @@ export function resolveCurrentFight(state: GameState): { won: boolean; damageTak
       state.bossBeaten = true;
       state.status = "won";
     }
-    return { won, damageTaken: 0, survivors: 0 };
+  } else {
+    state.stats.losses++;
+    state.gold += LOSS_GOLD;
+    const damage = Math.min(10, result.enemySurvivors.reduce((s, u) => s + u.attack, 0) || 3);
+    damageTaken = damage;
+    state.health = Math.max(0, state.health - damage);
+    pushLog(state, `Took ${damage} damage (${result.enemySurvivors.length} enemies survived)`);
+    // A boss loss ends the run even if the player has health left.
+    if (enc.kind === "boss") state.status = "lost";
+    else if (state.health <= 0) state.status = "lost";
   }
 
-  state.stats.losses++;
-  const damage = Math.min(10, result.enemySurvivors.reduce((s, u) => s + u.attack, 0) || 3);
-  state.health = Math.max(0, state.health - damage);
-  pushLog(state, `Took ${damage} damage (${result.enemySurvivors.length} enemies survived)`);
-  // A boss loss ends the run even if the player has health left.
-  if (enc.kind === "boss") state.status = "lost";
-  else if (state.health <= 0) state.status = "lost";
-  return { won, damageTaken: damage, survivors: result.enemySurvivors.length };
+  // A draft after every common or elite fight, win or lose. No draft after the
+  // boss (the run is over either way) and none on a draw.
+  if (state.status === "playing" && (enc.kind === "common" || enc.kind === "elite")) {
+    const node = findNode(state.map, enc.nodeId);
+    const bundles = makeDraft(state, {
+      row: enc.row,
+      col: node?.col ?? 0,
+      kind: enc.kind,
+      outcome: won ? "win" : "loss"
+    });
+    state.pendingDraft = bundles.length > 0 ? bundles : null;
+  }
+
+  return { won, damageTaken, survivors: won ? 0 : result.enemySurvivors.length };
 }
 
 const ALL_RELICS: string[] = (relicsJson as { id: string }[]).map((r) => r.id);

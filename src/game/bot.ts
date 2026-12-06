@@ -1,12 +1,15 @@
 import { reduce } from "./reducer";
 import type { Action } from "./actions";
 import type { GameState, Encounter } from "./state";
+import { BOARD_SIZE } from "./state";
 import type { Tribe, UnitState } from "../sim/types";
 import { findTemplate } from "./units";
 import { canFight, currentEncounter, reachableNodes } from "./run";
 import type { MapNode } from "./map";
-import { SHOP, Tiers } from "./shop";
-import { relicUpgradeCost } from "./relics";
+import { SHOP, unitPrice } from "./shop";
+import { RELIC_PRICE } from "./relics";
+import type { Bundle } from "./draft";
+import { takeBundle } from "./draft";
 
 /**
  * Headless run policy. A bot only ever mutates the game through
@@ -26,20 +29,24 @@ export type Policy = (typeof POLICIES)[number];
 export const MAX_ACTIONS_PER_NODE = 120;
 export const MAX_ACTIONS_PER_RUN = 1500;
 
-const BOARD_SIZE = 7;
-
 export interface BotNodeTrace {
   encounterIndex: number;
   /** Map row of the node. */
   row: number;
   label: string;
   kind: Encounter["kind"];
-  tierAtEntry: number;
   goldAtEntry: number;
   healthAtEntry: number;
-  tierAtExit: number;
   goldAtExit: number;
   healthAtExit: number;
+  /** Average tier of the board units at entry and exit. */
+  avgTierAtEntry: number;
+  avgTierAtExit: number;
+  /** Sum of attack + health of the board at entry and exit. */
+  boardStrengthAtEntry: number;
+  boardStrengthAtExit: number;
+  /** Gold spent inside this node (shop purchases, rerolls, relic). */
+  goldSpent: number;
   fightResult: "win" | "loss" | "draw" | null;
   damageTaken: number;
   fights: number;
@@ -63,6 +70,13 @@ export interface BotRun {
   relicPicks: string[];
   /** Completed triples, counted from newly created golden instance ids. */
   triples: number;
+  shopsVisited: number;
+  draftsTaken: number;
+  draftsSkipped: number;
+  /** Total gold spent at shop nodes (purchases, rerolls, relic). */
+  goldSpentAtShops: number;
+  /** Sum of attack + health on the board when the boss row was entered; null if unreached. */
+  bossBoardStrength: number | null;
 }
 
 const TRIBE_RELIC: Record<Tribe, string | null> = {
@@ -81,9 +95,9 @@ const RELIC_PRIORITY = [
   "crystal_lens",
   "void_relic",
   "barkeeps_tip",
-  "deep_forge",
-  "golden_anvil",
   "triple_crown",
+  "hagglers_charm",
+  "bounty_ledger",
   "grave_venom",
   "forgeheart",
   "glimmer_surge",
@@ -104,7 +118,6 @@ interface BotContext {
   tribe: Tribe | null;
   nodeIndex: number;
   shopDone: boolean;
-  upgradeDone: boolean;
   rerolls: number;
   nodeActions: number;
   forced: boolean;
@@ -147,100 +160,230 @@ function pickRelic(offered: string[], tribe: Tribe | null): string {
   return best;
 }
 
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Board measurement
+// ---------------------------------------------------------------------------
+
+function boardPower(board: UnitState[]): number {
+  return board.reduce((sum, u) => sum + u.attack + u.health, 0);
+}
+
+function boardAvgTier(board: UnitState[]): number {
+  if (board.length === 0) return 0;
+  const total = board.reduce((sum, u) => sum + (findTemplate(u.templateId)?.tier ?? 1), 0);
+  return total / board.length;
+}
+
+/** Non-golden copies per template, the only copies that can merge into a triple. */
+function tripleCounts(board: UnitState[], skip?: Set<number>): Map<string, number> {
+  const counts = new Map<string, number>();
+  board.forEach((u, index) => {
+    if (skip?.has(index) || u.golden) return;
+    counts.set(u.templateId, (counts.get(u.templateId) ?? 0) + 1);
+  });
+  return counts;
+}
+
 function copiesOnBoard(state: GameState, templateId: string): number {
-  return state.board.filter((u) => u.templateId === templateId && !u.golden).length;
+  return tripleCounts(state.board).get(templateId) ?? 0;
 }
 
-function completesTriple(state: GameState, templateId: string): boolean {
-  return copiesOnBoard(state, templateId) >= 2;
-}
-
-/** Flat-cost shop, so raw stats are the fair comparison; keywords add a little. */
-function statValue(u: UnitState, tribe: Tribe | null, copies: number, triple: boolean): number {
-  const template = findTemplate(u.templateId);
-  let value = u.attack + u.health;
-  for (const k of u.keywords) value += KEYWORD_VALUE[k] ?? 0;
+/** Value of gaining one unit, given the non-golden copies already held. */
+function unitValue(
+  unit: UnitState,
+  policy: Policy,
+  tribe: Tribe | null,
+  counts: Map<string, number>
+): number {
+  let value = unit.attack + unit.health;
+  for (const k of unit.keywords) value += KEYWORD_VALUE[k] ?? 0;
+  const template = findTemplate(unit.templateId);
   if (template?.startEffect?.type === "buff_behind") value += 2;
-  if (tribe && template?.tribe === tribe) value += 3;
-  if (triple) value += 100;
-  else value += Math.min(copies, 2) * 2;
+  if (unit.golden) value += 12;
+  if (policy === "tribal" && tribe && template?.tribe === tribe) value += 4;
+  const copies = counts.get(unit.templateId) ?? 0;
+  if (copies >= 2) value += 100;
+  else value += copies * 3;
   return value;
 }
 
-function weakestBoardIndex(state: GameState, tribe: Tribe | null): number {
-  let worst = -1;
-  let worstScore = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < state.board.length; i++) {
-    const u = state.board[i];
-    const copies = copiesOnBoard(state, u.templateId);
-    const score = statValue(u, tribe, copies, false);
-    if (score < worstScore) {
-      worstScore = score;
-      worst = i;
-    }
-  }
-  return worst;
+/** Value of one unit already on the board, counting its own copies (pairs are sticky). */
+function boardUnitValue(state: GameState, index: number, policy: Policy, tribe: Tribe | null): number {
+  const counts = tripleCounts(state.board);
+  return unitValue(state.board[index], policy, tribe, counts);
 }
 
-function buyCost(state: GameState): number {
-  return state.freeBuysLeft > 0 ? 0 : SHOP.BUY_COST;
+/** Weakest board indices, weakest first, ties by index. */
+function weakestBoardIndices(state: GameState, policy: Policy, tribe: Tribe | null, count: number): number[] {
+  return state.board
+    .map((_, index) => ({ index, value: boardUnitValue(state, index, policy, tribe) }))
+    .sort((a, b) => a.value - b.value || a.index - b.index)
+    .slice(0, count)
+    .map((x) => x.index);
+}
+
+function weakestBoardIndex(state: GameState, policy: Policy, tribe: Tribe | null): number {
+  const [index] = weakestBoardIndices(state, policy, tribe, 1);
+  return index ?? -1;
+}
+
+// ---------------------------------------------------------------------------
+// Drafts
+// ---------------------------------------------------------------------------
+
+/**
+ * Can bundle `index` be taken after removing `replace`? Asks the real
+ * takeBundle on a copy, so the bot never predicts differently from the rules
+ * (triple merges, Triple Crown adding a unit mid-bundle, and so on).
+ */
+function fits(state: GameState, index: number, replace: number[]): boolean {
+  return takeBundle(structuredClone(state), index, replace);
+}
+
+/** Value of a bundle gained after removing `replace`. */
+function bundleValue(
+  state: GameState,
+  bundle: Bundle,
+  replace: number[],
+  policy: Policy,
+  tribe: Tribe | null
+): number {
+  const removed = new Set(replace);
+  const counts = tripleCounts(state.board, removed);
+  let value = 0;
+  for (const unit of bundle.units) {
+    value += unitValue(unit, policy, tribe, counts);
+    if (!unit.golden) {
+      const next = (counts.get(unit.templateId) ?? 0) + 1;
+      if (next >= 3) counts.set(unit.templateId, 0);
+      else counts.set(unit.templateId, next);
+    }
+  }
+  return value;
+}
+
+/**
+ * Take the best bundle that fits, or skip. On an overflowing board a bundle is
+ * only taken when its units are worth more than the weakest units it displaces;
+ * when every bundle is worse, skipping is worth its gold.
+ */
+function chooseDraftAction(state: GameState, ctx: BotContext): Action {
+  const draft = state.pendingDraft;
+  if (!draft) return { type: "SKIP_DRAFT" };
+  const tribe = ctx.tribe ?? dominantTribe(state);
+
+  let bestIndex = -1;
+  let bestReplace: number[] = [];
+  let bestGain = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < draft.length; i++) {
+    let replace: number[] | null = null;
+    for (let r = 0; r <= state.board.length; r++) {
+      const candidate = weakestBoardIndices(state, ctx.policy, tribe, r);
+      if (fits(state, i, candidate)) {
+        replace = candidate;
+        break;
+      }
+    }
+    if (!replace) continue;
+
+    const gained = bundleValue(state, draft[i], replace, ctx.policy, tribe);
+    const lost = replace.reduce(
+      (sum, index) => sum + boardUnitValue(state, index, ctx.policy, tribe),
+      0
+    );
+    // Overflowing board: only swap in a bundle that makes the board stronger.
+    if (replace.length > 0 && gained <= lost) continue;
+
+    const gain = gained - lost;
+    if (gain > bestGain) {
+      bestGain = gain;
+      bestIndex = i;
+      bestReplace = replace;
+    }
+  }
+
+  if (bestIndex < 0) return { type: "SKIP_DRAFT" };
+  return { type: "TAKE_BUNDLE", index: bestIndex, replace: bestReplace };
+}
+
+// ---------------------------------------------------------------------------
+// Shop nodes
+// ---------------------------------------------------------------------------
+
+/** Shop offers cost tier + 1 gold, after relic discounts. */
+function shopUnitScore(state: GameState, unit: UnitState, ctx: BotContext): number {
+  const tribe = ctx.tribe ?? dominantTribe(state);
+  return unitValue(unit, ctx.policy, tribe, tripleCounts(state.board));
 }
 
 function chooseShopAction(state: GameState, ctx: BotContext): Action | null {
-  // Upgrade the tavern once the board is developed and gold covers it.
-  if (!ctx.upgradeDone && state.tier < 6 && state.board.length >= 4) {
-    const cost = relicUpgradeCost(state, Tiers()[state.tier + 1]);
-    if (state.gold >= cost) {
-      ctx.upgradeDone = true;
-      return { type: "UPGRADE" };
+  const affordable = state.shop
+    .map((unit, index) => ({ unit, index, price: unitPrice(state, unit) }))
+    .filter((entry) => entry.price <= state.gold);
+
+  // 1. Buy the best affordable unit that fits without selling.
+  let buyIndex = -1;
+  let buyScore = Number.NEGATIVE_INFINITY;
+  for (const entry of affordable) {
+    const completes = !entry.unit.golden && copiesOnBoard(state, entry.unit.templateId) >= 2;
+    if (state.board.length >= BOARD_SIZE && !completes) continue;
+    const score = shopUnitScore(state, entry.unit, ctx);
+    if (score > buyScore) {
+      buyScore = score;
+      buyIndex = entry.index;
     }
   }
+  if (buyIndex >= 0) return { type: "BUY", index: buyIndex };
 
-  // Buy the best affordable unit; only complete a triple on a full board.
-  const cost = buyCost(state);
-  let bestIndex = -1;
-  let bestScore = Number.NEGATIVE_INFINITY;
-  if (state.gold >= cost) {
-    for (let i = 0; i < state.shop.length; i++) {
-      const unit = state.shop[i];
-      const triple = completesTriple(state, unit.templateId);
-      if (state.board.length >= BOARD_SIZE && !triple) continue;
-      const copies = copiesOnBoard(state, unit.templateId);
-      const score = statValue(unit, ctx.tribe, copies, triple);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIndex = i;
+  // 2. Full board: sell the weakest for a clearly better affordable offer.
+  if (state.board.length >= BOARD_SIZE) {
+    const weakest = weakestBoardIndex(state, ctx.policy, ctx.tribe ?? dominantTribe(state));
+    if (weakest >= 0) {
+      const weakestScore = boardUnitValue(
+        state,
+        weakest,
+        ctx.policy,
+        ctx.tribe ?? dominantTribe(state)
+      );
+      let replaceIndex = -1;
+      let replaceScore = Number.NEGATIVE_INFINITY;
+      for (const entry of affordable) {
+        // Selling adds 1 gold, so the offer may become affordable.
+        if (state.gold + SHOP.SELL_GOLD < entry.price) continue;
+        const score = shopUnitScore(state, entry.unit, ctx);
+        if (score > replaceScore) {
+          replaceScore = score;
+          replaceIndex = entry.index;
+        }
+      }
+      if (replaceIndex >= 0 && replaceScore > weakestScore + 3) {
+        return { type: "SELL", index: weakest };
       }
     }
   }
 
-  if (bestIndex >= 0) {
-    const candidate = state.shop[bestIndex];
-    const triple = completesTriple(state, candidate.templateId);
-    if (state.board.length < BOARD_SIZE || triple) {
-      return { type: "BUY", index: bestIndex };
-    }
-    // Full board: sell the weakest only for a clearly better offer.
-    const weakest = weakestBoardIndex(state, ctx.tribe);
-    if (weakest >= 0) {
-      const weakestScore = statValue(
-        state.board[weakest],
-        ctx.tribe,
-        copiesOnBoard(state, state.board[weakest].templateId),
-        false
-      );
-      if (bestScore > weakestScore + 2) return { type: "SELL", index: weakest };
-    }
+  // 3. Buy the shop's relic once unit shopping is done and gold allows.
+  if (state.shopRelic && state.gold >= RELIC_PRICE) {
+    return { type: "BUY_RELIC" };
   }
 
-  // At most two rerolls per shop, and only with gold to buy afterwards.
-  if (!state.frozen && ctx.rerolls < 2 && state.gold >= SHOP.REROLL_COST + SHOP.BUY_COST) {
+  // 4. At most two rerolls per shop, and only with gold to buy afterwards.
+  if (!state.frozen && ctx.rerolls < 2 && state.gold >= SHOP.REROLL_COST + 2) {
     ctx.rerolls++;
     return { type: "REROLL" };
   }
 
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// Board order and path choice
+// ---------------------------------------------------------------------------
 
 /** Taunts first, then buff_behind bearers, then everything else (stable order). */
 function boardGroup(u: UnitState): number {
@@ -263,18 +406,21 @@ function nextOrderAction(state: GameState): Action | null {
   return null;
 }
 
-function boardPower(state: GameState): number {
-  return state.board.reduce((sum, u) => sum + u.attack + u.health, 0);
+/** A boss draw needs a fresh board order before the deterministic rematch. */
+function rotateBoard(state: GameState): Action | null {
+  if (state.board.length < 2) return null;
+  return { type: "MOVE_BOARD", from: 0, to: state.board.length - 1 };
 }
 
 /** "Decent" is deliberately simple: a developed board, not just a hero power. */
 function boardIsDecent(state: GameState): boolean {
-  return state.board.length >= 3 && boardPower(state) >= 15;
+  return state.board.length >= 3 && boardPower(state.board) >= 15;
 }
 
 /**
- * Node policy, in priority order: treasure always, rest when hurt, elite when
- * healthy with a developed board, otherwise common. Ties go to the lowest col.
+ * Node policy, in priority order: treasure always, rest when hurt, shop with
+ * gold to spend, elite when healthy with a developed board, otherwise common.
+ * Ties go to the lowest col.
  */
 function chooseNextNode(state: GameState, nodes: MapNode[]): Action {
   const byCol = [...nodes].sort((a, b) => a.col - b.col || compare(a.id, b.id));
@@ -289,6 +435,11 @@ function chooseNextNode(state: GameState, nodes: MapNode[]): Action {
     if (rest) return { type: "CHOOSE_NODE", nodeId: rest.id };
   }
 
+  if (state.gold >= 6) {
+    const shop = ofKind("shop");
+    if (shop) return { type: "CHOOSE_NODE", nodeId: shop.id };
+  }
+
   if (hpShare >= 0.6 && boardIsDecent(state)) {
     const elite = ofKind("elite");
     if (elite) return { type: "CHOOSE_NODE", nodeId: elite.id };
@@ -300,25 +451,15 @@ function chooseNextNode(state: GameState, nodes: MapNode[]): Action {
   return { type: "CHOOSE_NODE", nodeId: byCol[0].id };
 }
 
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
+// ---------------------------------------------------------------------------
+// Action selection
+// ---------------------------------------------------------------------------
 
-function forcedAction(state: GameState, enc: Encounter): Action | null {
-  // Leave a resolved node first (wins, losses and non-boss draws).
-  const nodes = reachableNodes(state);
-  if (nodes.length > 0) return chooseNextNode(state, nodes);
-  // A boss draw never repeats identically only if the board changes.
-  if (enc.kind === "boss" && state.board.length > 0) return { type: "SELL", index: 0 };
-  if (canFight(state)) return { type: "FIGHT" };
-  if (state.board.length > 0) return { type: "SELL", index: 0 };
-  return null;
-}
-
-function chooseAction(state: GameState, ctx: BotContext): Action | null {
+function forcedAction(state: GameState): Action | null {
   if (state.pendingRelics) {
-    return { type: "CHOOSE_RELIC", relicId: pickRelic(state.pendingRelics, ctx.tribe ?? dominantTribe(state)) };
+    return { type: "CHOOSE_RELIC", relicId: pickRelic(state.pendingRelics, dominantTribe(state)) };
   }
+  if (state.pendingDraft) return { type: "SKIP_DRAFT" };
 
   const nodes = reachableNodes(state);
   if (nodes.length > 0) return chooseNextNode(state, nodes);
@@ -326,16 +467,40 @@ function chooseAction(state: GameState, ctx: BotContext): Action | null {
   const enc = currentEncounter(state);
   if (!enc) return null;
 
-  if (ctx.forced) return forcedAction(state, enc);
+  // A boss draw never repeats identically only if the board order changes.
+  if (state.nodeResult === "draw" && enc.kind === "boss") {
+    const rotation = rotateBoard(state);
+    if (rotation) return rotation;
+  }
+
+  if (canFight(state)) return { type: "FIGHT" };
+  return null;
+}
+
+function chooseAction(state: GameState, ctx: BotContext): Action | null {
+  if (ctx.forced) return forcedAction(state);
+
+  if (state.pendingRelics) {
+    return { type: "CHOOSE_RELIC", relicId: pickRelic(state.pendingRelics, ctx.tribe ?? dominantTribe(state)) };
+  }
+  if (state.pendingDraft) return chooseDraftAction(state, ctx);
+
+  const enc = currentEncounter(state);
+
+  // The tavern exists only at shop nodes and is optional: shop first, then walk on.
+  if (enc && enc.kind === "shop" && !ctx.shopDone) {
+    const shop = chooseShopAction(state, ctx);
+    if (shop) return shop;
+    ctx.shopDone = true;
+  }
+
+  const nodes = reachableNodes(state);
+  if (nodes.length > 0) return chooseNextNode(state, nodes);
+
+  if (!enc) return null;
 
   if (state.nodeResult === null) {
-    if (enc.kind === "rest" || enc.kind === "treasure") return null;
-    if (!ctx.shopDone) {
-      const shop = chooseShopAction(state, ctx);
-      if (shop) return shop;
-      ctx.shopDone = true;
-      return chooseAction(state, ctx);
-    }
+    if (enc.kind === "shop" || enc.kind === "rest" || enc.kind === "treasure") return null;
     const order = nextOrderAction(state);
     if (order) return order;
     if (canFight(state)) return { type: "FIGHT" };
@@ -344,15 +509,11 @@ function chooseAction(state: GameState, ctx: BotContext): Action | null {
 
   if (state.nodeResult === "draw") {
     if (enc.kind !== "boss") return null;
-    // A deterministic rematch needs a different board to have a different result.
     if (ctx.needBoardChange) {
       ctx.needBoardChange = false;
-      if (state.board.length > 0) {
-        return { type: "SELL", index: weakestBoardIndex(state, ctx.tribe) };
-      }
+      const rotation = rotateBoard(state);
+      if (rotation) return rotation;
     }
-    const order = nextOrderAction(state);
-    if (order) return order;
     if (canFight(state)) return { type: "FIGHT" };
     return null;
   }
@@ -368,12 +529,15 @@ function ensureTrace(trace: BotNodeTrace[], state: GameState, enc: Encounter): B
     row: enc.row,
     label: enc.label,
     kind: enc.kind,
-    tierAtEntry: state.tier,
     goldAtEntry: state.gold,
     healthAtEntry: state.health,
-    tierAtExit: state.tier,
     goldAtExit: state.gold,
     healthAtExit: state.health,
+    avgTierAtEntry: boardAvgTier(state.board),
+    avgTierAtExit: boardAvgTier(state.board),
+    boardStrengthAtEntry: boardPower(state.board),
+    boardStrengthAtExit: boardPower(state.board),
+    goldSpent: 0,
     fightResult: null,
     damageTaken: 0,
     fights: 0,
@@ -398,7 +562,6 @@ export function playRun(
     tribe: null,
     nodeIndex: -1,
     shopDone: false,
-    upgradeDone: false,
     rerolls: 0,
     nodeActions: 0,
     forced: false,
@@ -411,12 +574,13 @@ export function playRun(
   const goldenSeen = new Set<string>();
   let actions = 0;
   let everForced = false;
+  let draftsTaken = 0;
+  let draftsSkipped = 0;
 
   while (state.status === "playing" && actions < MAX_ACTIONS_PER_RUN) {
     if (state.encounterIndex !== ctx.nodeIndex) {
       ctx.nodeIndex = state.encounterIndex;
       ctx.shopDone = false;
-      ctx.upgradeDone = false;
       ctx.rerolls = 0;
       ctx.nodeActions = 0;
       ctx.forced = false;
@@ -437,31 +601,38 @@ export function playRun(
     const action = chooseAction(state, ctx);
     if (!action) break;
 
+    const goldBefore = state.gold;
     const healthBefore = state.health;
-    const purchasesBefore = state.purchaseCount;
+    const shopBefore = state.shop.length;
     const buyTemplate = action.type === "BUY" ? state.shop[action.index]?.templateId : undefined;
 
     const next = reduce(state, action) as GameState | null;
-    if (!next || next === state) break;
+    if (!next || next === state) {
+      break;
+    }
     state = next;
     actions++;
     onStep?.(state);
 
     if (nodeTrace && state.encounterIndex === nodeTrace.encounterIndex) {
-      nodeTrace.tierAtExit = state.tier;
       nodeTrace.goldAtExit = state.gold;
       nodeTrace.healthAtExit = state.health;
+      nodeTrace.avgTierAtExit = boardAvgTier(state.board);
+      nodeTrace.boardStrengthAtExit = boardPower(state.board);
       nodeTrace.boardAtExit = state.board.map((u) => u.templateId);
+      if (action.type === "BUY" || action.type === "REROLL" || action.type === "BUY_RELIC") {
+        nodeTrace.goldSpent += Math.max(0, goldBefore - state.gold);
+      }
     }
 
     if (action.type === "FIGHT" && nodeTrace) {
       nodeTrace.fights++;
       nodeTrace.damageTaken += Math.max(0, healthBefore - state.health);
-      if (state.nodeResult) nodeTrace.fightResult = state.nodeResult;
+      nodeTrace.fightResult = state.nodeResult ?? nodeTrace.fightResult;
       if (state.nodeResult === "draw") ctx.needBoardChange = true;
     }
 
-    if (action.type === "BUY" && buyTemplate && state.purchaseCount > purchasesBefore) {
+    if (action.type === "BUY" && buyTemplate && state.shop.length < shopBefore) {
       bought[buyTemplate] = (bought[buyTemplate] ?? 0) + 1;
       if (policy === "tribal" && ctx.tribe === null) {
         const template = findTemplate(buyTemplate);
@@ -469,10 +640,20 @@ export function playRun(
       }
     }
 
+    if (action.type === "TAKE_BUNDLE" && state.pendingDraft === null) {
+      draftsTaken++;
+      if (policy === "tribal" && ctx.tribe === null) ctx.tribe = dominantTribe(state);
+    }
+    if (action.type === "SKIP_DRAFT") draftsSkipped++;
+
     if (action.type === "CHOOSE_RELIC") relicPicks.push(action.relicId);
 
     for (const unit of state.board) if (unit.golden) goldenSeen.add(unit.instanceId);
   }
+
+  const shopsVisited = trace.filter((node) => node.kind === "shop").length;
+  const goldSpentAtShops = trace.reduce((sum, node) => sum + node.goldSpent, 0);
+  const bossTrace = trace.find((node) => node.kind === "boss");
 
   return {
     heroId,
@@ -485,6 +666,11 @@ export function playRun(
     trace,
     bought,
     relicPicks,
-    triples: goldenSeen.size
+    triples: goldenSeen.size,
+    shopsVisited,
+    draftsTaken,
+    draftsSkipped,
+    goldSpentAtShops,
+    bossBoardStrength: bossTrace ? bossTrace.boardStrengthAtEntry : null
   };
 }

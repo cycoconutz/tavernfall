@@ -5,14 +5,18 @@ import type { GameState } from "./game/state";
 import type { Action } from "./game/actions";
 import { currentEncounter, canFight, reachableNodes, REST_LOG, TREASURE_EMPTY_LOG } from "./game/run";
 import { saveRun, loadRun, clearRun, encodeSeed, decodeSeed } from "./game/persist";
-import { relicLabel } from "./game/relics";
+import { relicLabel, RELIC_PRICE } from "./game/relics";
 import { heroPower, heroList } from "./game/heroes";
+import { atShop, unitPrice, canGainUnit } from "./game/shop";
 import { combat, cloneBoard } from "./sim/combat";
 import { boardForCombat, combatFlagsForRelics } from "./game/modifiers";
 import { Rng } from "./sim/rng";
 import type { CombatEvent, UnitState } from "./sim/types";
 import { Playback } from "./ui/Playback";
 import { MapView } from "./ui/MapView";
+import { Board } from "./ui/Board";
+import { UnitCard } from "./ui/UnitCard";
+import { DraftView } from "./ui/DraftView";
 import { FxCanvas } from "./fx/FxCanvas";
 import type { FxCanvasHandle } from "./fx/FxCanvas";
 import { isMuted, sfx, toggleMute, warmUp } from "./game/audio";
@@ -28,10 +32,11 @@ function reducer(state: GameState | null, action: Action): GameState | null {
 export default function App() {
   const [state, dispatch] = useReducer(reducer, null, init);
   const [seedCode, setSeedCode] = useState<string | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [popUnit, setPopUnit] = useState<string | null>(null);
   const [soundOn, setSoundOn] = useState(!isMuted());
   const [showMap, setShowMap] = useState(false);
+  // A shop node is resolved on entry, so it stays on screen until Leave is clicked.
+  const [leftShop, setLeftShop] = useState<number | null>(null);
   const [playback, setPlayback] = useState<{
     log: CombatEvent[];
     player: UnitState[];
@@ -43,7 +48,7 @@ export default function App() {
 
   const encounterIndex = state?.encounterIndex ?? -1;
 
-  // A fresh node closes any map peek opened during the previous tavern.
+  // A fresh node closes any map peek opened during the previous one.
   useEffect(() => {
     setShowMap(false);
   }, [encounterIndex]);
@@ -90,6 +95,18 @@ export default function App() {
     sfx.coin();
     fxRef.current?.burst("coin", pos.x, pos.y, { count: 12, ttl: 0.8 });
     fxRef.current?.burst("spark", pos.x, pos.y, { count: 6, ttl: 0.4 });
+  }
+
+  /**
+   * Try a bundle take. The reducer rejects it by returning the same state, so
+   * the draft can say one more replacement is needed without cloning anything.
+   */
+  function takeBundle(index: number, replace: number[]): boolean {
+    if (!state) return false;
+    const next = reduce(state, { type: "TAKE_BUNDLE", index, replace });
+    if (next === state) return false;
+    dispatch({ type: "TAKE_BUNDLE", index, replace });
+    return true;
   }
 
   function toggleSound() {
@@ -181,14 +198,18 @@ export default function App() {
   const reachable = reachableNodes(state);
   const visitedIds = state.encounters.map((e) => e.nodeId);
   const currentId = enc?.nodeId ?? null;
-  const mapPrimary = state.status === "playing" && reachable.length > 0;
-  const fighting = state.status === "playing" && canFight(state);
+  const playing = state.status === "playing";
+  // Screen priority: end, relic, draft, map, shop, fight.
+  const endScreen = !playing;
+  const relicScreen = playing && !!state.pendingRelics;
+  const draftScreen = playing && !relicScreen && !!state.pendingDraft;
+  const shopOpen = playing && atShop(state) && leftShop !== state.encounterIndex;
+  const mapScreen = playing && !relicScreen && !draftScreen && !shopOpen && reachable.length > 0;
+  const fightScreen = playing && !relicScreen && !draftScreen && !!enc && canFight(state);
   // Rest and empty treasure nodes have no fight; their last log line says what happened.
   const lastLine = state.log[state.log.length - 1] ?? "";
   const nodeNote =
-    state.status === "playing" && (lastLine.startsWith(REST_LOG) || lastLine.startsWith(TREASURE_EMPTY_LOG))
-      ? lastLine
-      : null;
+    playing && (lastLine.startsWith(REST_LOG) || lastLine.startsWith(TREASURE_EMPTY_LOG)) ? lastLine : null;
 
   return (
     <div className="app" ref={appRef}>
@@ -196,24 +217,28 @@ export default function App() {
       <div className="row">
         <span className="stat">HP {state.health}/{state.maxHealth}</span>
         <span className="stat">Gold {state.gold}</span>
-        <span className="stat">Tier {state.tier}</span>
         <span className="stat">W{state.stats.wins}/L{state.stats.losses}</span>
         <span className="muted">seed {encodeSeed(state.seed)}</span>
         <button onClick={restart}>New run</button>
         <button onClick={toggleSound}>{soundOn ? "Sound: on" : "Sound: off"}</button>
       </div>
 
-      {state.pendingRelics && (
+      {endScreen && (
+        <div className="card">
+          <h2>{state.status.toUpperCase()}</h2>
+          <p>
+            Final HP {state.health}, gold {state.gold}, W{state.stats.wins}/L{state.stats.losses}.
+          </p>
+        </div>
+      )}
+
+      {relicScreen && state.pendingRelics && (
         <div className="card">
           <h3>Choose a relic</h3>
           <p className="muted">Pick one to carry forward.</p>
           <div className="row">
             {state.pendingRelics.map((r) => (
-              <button
-                key={r}
-                className="primary"
-                onClick={() => dispatch({ type: "CHOOSE_RELIC", relicId: r })}
-              >
+              <button key={r} className="primary" onClick={() => dispatch({ type: "CHOOSE_RELIC", relicId: r })}>
                 {relicLabel(r)}
               </button>
             ))}
@@ -221,7 +246,16 @@ export default function App() {
         </div>
       )}
 
-      {mapPrimary && (
+      {draftScreen && state.pendingDraft && (
+        <DraftView
+          bundles={state.pendingDraft}
+          board={state.board}
+          onTake={takeBundle}
+          onSkip={() => dispatch({ type: "SKIP_DRAFT" })}
+        />
+      )}
+
+      {mapScreen && (
         <div className="card map-card">
           <div className="map-heading">
             <h2>Choose your path</h2>
@@ -240,7 +274,72 @@ export default function App() {
         </div>
       )}
 
-      {fighting && enc && (
+      {shopOpen && enc && (
+        <>
+          <div className="map-heading">
+            <h2>{enc.label}</h2>
+            <span className="muted">
+              Row {enc.row + 1} of {state.map.rows} · shop
+            </span>
+            <button onClick={() => setLeftShop(state.encounterIndex)}>Leave shop</button>
+          </div>
+
+          <div className="card">
+            <strong>Your board ({state.board.length}/7)</strong>
+            <Board
+              units={state.board}
+              popUnit={popUnit}
+              onMove={(from, to) => dispatch({ type: "MOVE_BOARD", from, to })}
+              onSell={sellUnit}
+              emptyHint="empty, buy units below"
+            />
+          </div>
+
+          <div className="card">
+            <div className="row">
+              <strong>Shop</strong>
+              <button onClick={() => dispatch({ type: "REROLL" })}>Reroll (-1)</button>
+              <button onClick={() => dispatch({ type: "FREEZE" })}>{state.frozen ? "Unfreeze" : "Freeze"}</button>
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              {state.shop.map((u, i) => {
+                const price = unitPrice(state, u);
+                return (
+                  <UnitCard key={u.instanceId} unit={u}>
+                    <button
+                      onClick={(e) => buyUnit(i, e)}
+                      disabled={state.gold < price || !canGainUnit(state, u)}
+                    >
+                      Buy ({price})
+                    </button>
+                  </UnitCard>
+                );
+              })}
+              {state.shop.length === 0 && <span className="muted">shop empty, reroll</span>}
+            </div>
+          </div>
+
+          <div className="card">
+            <strong>Relic for sale</strong>
+            {state.shopRelic ? (
+              <div className="row" style={{ marginTop: 8 }}>
+                <span>{relicLabel(state.shopRelic)}</span>
+                <button
+                  className="primary"
+                  onClick={() => dispatch({ type: "BUY_RELIC" })}
+                  disabled={state.gold < RELIC_PRICE}
+                >
+                  Buy relic ({RELIC_PRICE})
+                </button>
+              </div>
+            ) : (
+              <p className="muted">Nothing left to sell.</p>
+            )}
+          </div>
+        </>
+      )}
+
+      {fightScreen && enc && (
         <>
           <div className="map-heading">
             <h2>{enc.label}</h2>
@@ -268,15 +367,7 @@ export default function App() {
             <strong>Enemy board</strong>
             <div className="row">
               {enc.enemy.map((u, i) => (
-                <div key={i} className="unit">
-                  <img
-                    src={`${import.meta.env.BASE_URL}assets/${u.templateId}.png`}
-                    alt={u.templateId}
-                    onError={(e) => (e.currentTarget.style.display = "none")}
-                  />
-                  <div>{u.templateId}</div>
-                  <div className="muted">{u.attack}/{u.health}</div>
-                </div>
+                <UnitCard key={`${u.instanceId}-${i}`} unit={u} />
               ))}
               {enc.enemy.length === 0 && <span className="muted">none</span>}
             </div>
@@ -284,81 +375,23 @@ export default function App() {
 
           <div className="card">
             <strong>Your board ({state.board.length}/7)</strong>
-            <div className="row">
-              {state.board.map((u, i) => (
-                <div
-                  key={u.instanceId}
-                  className={`unit${dragIndex === i ? " dragging" : ""}${
-                    dragIndex !== null && dragIndex !== i ? " drop-target" : ""
-                  }${popUnit === u.instanceId ? " anim-pop" : ""}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", String(i));
-                    setDragIndex(i);
-                  }}
-                  onDragEnd={() => setDragIndex(null)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const from = dragIndex ?? Number(e.dataTransfer.getData("text/plain"));
-                    if (!Number.isNaN(from) && from !== i) {
-                      dispatch({ type: "MOVE_BOARD", from, to: i });
-                    }
-                    setDragIndex(null);
-                  }}
-                >
-                  <img
-                    src={`${import.meta.env.BASE_URL}assets/${u.templateId}.png`}
-                    alt={u.templateId}
-                    onError={(e) => (e.currentTarget.style.display = "none")}
-                  />
-                  <div>{u.templateId}</div>
-                  <div className="muted">
-                    {u.attack}/{u.health}
-                    {u.golden ? " star" : ""}
-                  </div>
-                  <div className="row">
-                    <button onClick={() => dispatch({ type: "MOVE_BOARD", from: i, to: Math.max(0, i - 1) })} disabled={i === 0}>Up</button>
-                    <button onClick={() => dispatch({ type: "MOVE_BOARD", from: i, to: Math.min(state.board.length - 1, i + 1) })} disabled={i === state.board.length - 1}>Down</button>
-                    <button onClick={(e) => sellUnit(i, e)}>Sell</button>
-                  </div>
-                </div>
-              ))}
-              {state.board.length === 0 && <span className="muted">empty, buy units below</span>}
-            </div>
+            <Board
+              units={state.board}
+              popUnit={popUnit}
+              onMove={(from, to) => dispatch({ type: "MOVE_BOARD", from, to })}
+              emptyHint="empty"
+            />
           </div>
 
-          <div className="card">
-            <div className="row">
-              <strong>Shop</strong>
-              <button onClick={() => dispatch({ type: "REROLL" })}>Reroll (-1)</button>
-              <button onClick={() => dispatch({ type: "UPGRADE" })}>Upgrade tier</button>
-              <button onClick={() => dispatch({ type: "FREEZE" })}>{state.frozen ? "Unfreeze" : "Freeze"}</button>
-              <button className="primary" onClick={fight} disabled={!canFight(state)}>
-                Fight
-              </button>
-            </div>
-            <div className="row" style={{ marginTop: 8 }}>
-              {state.shop.map((u, i) => (
-                <div key={u.instanceId} className="unit">
-                  <img
-                    src={`${import.meta.env.BASE_URL}assets/${u.templateId}.png`}
-                    alt={u.templateId}
-                    onError={(e) => (e.currentTarget.style.display = "none")}
-                  />
-                  <div>{u.templateId}</div>
-                  <div className="muted">{u.attack}/{u.health}</div>
-                  <button onClick={(e) => buyUnit(i, e)}>Buy (3)</button>
-                </div>
-              ))}
-              {state.shop.length === 0 && <span className="muted">shop empty, reroll</span>}
-            </div>
+          <div className="row">
+            <button className="primary" onClick={fight} disabled={!canFight(state)}>
+              {state.nodeResult === "draw" ? "Rematch" : "Fight"}
+            </button>
           </div>
         </>
       )}
 
-      {state.status === "playing" && (
+      {playing && (
         <div className="card">
           <strong>Log</strong>
           <div className="log">
@@ -377,18 +410,9 @@ export default function App() {
         </div>
       )}
 
-      {state.status === "playing" && !mapPrimary && !fighting && !state.pendingRelics && (
+      {playing && !relicScreen && !draftScreen && !mapScreen && !shopOpen && !fightScreen && (
         <div className="card">
           <p className="muted">This node is resolved. No next node was found.</p>
-        </div>
-      )}
-
-      {state.status !== "playing" && (
-        <div className="card">
-          <h2>{state.status.toUpperCase()}</h2>
-          <p>
-            Final HP {state.health}, gold {state.gold}, W{state.stats.wins}/L{state.stats.losses}.
-          </p>
         </div>
       )}
 

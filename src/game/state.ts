@@ -1,6 +1,10 @@
 import type { UnitState } from "../sim/types";
 import type { CombatEvent } from "../sim/types";
 import type { NodeKind, RunMap } from "./map";
+import type { Bundle } from "./draft";
+
+/** Board slots. A unit may exceed this only by completing a triple. */
+export const BOARD_SIZE = 7;
 
 export interface Encounter {
   id: string;
@@ -17,12 +21,9 @@ export interface GameState {
   health: number;
   maxHealth: number;
   gold: number;
-  tier: number;
   shop: UnitState[];
   board: UnitState[];
   frozen: boolean;
-  purchaseCount: number; // for ranger free every 3
-  freeBuysLeft: number;
   instanceCounter: number;
   seed: number;
   /** The act map generated at run start. */
@@ -33,6 +34,10 @@ export interface GameState {
   encounterIndex: number;
   relicIds: string[];
   pendingRelics: string[] | null;
+  /** Bundles offered after a fight, until one is taken or the draft is skipped. */
+  pendingDraft: Bundle[] | null;
+  /** The one relic this shop node offers, or null if none (or already bought). */
+  shopRelic: string | null;
   log: string[];
   bossBeaten: boolean;
   lastFight: string[];

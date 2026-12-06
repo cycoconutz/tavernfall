@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { reduce } from "../src/game/reducer";
 import { findTemplate, toUnitState } from "../src/game/units";
 import { resolveCurrentFight, canFight, canAdvance, reachableNodes, currentEncounter } from "../src/game/run";
+import { generateShop, unitPrice } from "../src/game/shop";
+import { Rng } from "../src/sim/rng";
 import type { MapNode } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 import heroes from "../data/heroes.json";
@@ -42,6 +44,13 @@ function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
   return s;
 }
 
+/** Stand at a shop node with enough gold to buy anything. */
+function atShop(heroId = "ranger", gold = 20): GameState {
+  const s = walkTo(fresh(heroId), "shop");
+  s.gold = gold;
+  return s;
+}
+
 function mk(templateId: string, instanceId: string, golden = false) {
   return toUnitState(findTemplate(templateId)!, instanceId, golden);
 }
@@ -50,8 +59,7 @@ const ids = (units: { templateId: string }[]) => units.map((u) => u.templateId).
 
 describe("reroll", () => {
   it("gives a different shop on consecutive rerolls", () => {
-    let s = fresh();
-    s.gold = 50;
+    let s = atShop("ranger", 50);
     let prev = ids(s.shop);
     let changed = 0;
     for (let i = 0; i < 5; i++) {
@@ -59,14 +67,13 @@ describe("reroll", () => {
       if (ids(s.shop) !== prev) changed++;
       prev = ids(s.shop);
     }
-    // Small tier 1 pools can repeat by chance, but most rerolls must change the shop.
+    // The pool at this row can repeat by chance, but most rerolls must change the shop.
     expect(changed).toBeGreaterThanOrEqual(4);
   });
 
   it("stays deterministic for the same seed and actions", () => {
     const run = () => {
-      let s = fresh();
-      s.gold = 50;
+      let s = atShop("ranger", 50);
       for (let i = 0; i < 3; i++) s = reduce(s, { type: "REROLL" }) as GameState;
       return ids(s.shop);
     };
@@ -76,7 +83,7 @@ describe("reroll", () => {
 
 describe("triples", () => {
   it("does not consume a golden copy", () => {
-    const s = fresh();
+    const s = atShop();
     s.board = [mk("shambler", "g1", true), mk("shambler", "n1"), mk("pixie", "w1")];
     s.shop = [mk("shambler", "n2")];
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
@@ -86,7 +93,7 @@ describe("triples", () => {
   });
 
   it("places the golden unit in the slot of the first merged copy", () => {
-    const s = fresh();
+    const s = atShop();
     s.board = [mk("pixie", "w1"), mk("shambler", "n1"), mk("moonfae_dancer", "d1"), mk("shambler", "n2")];
     s.shop = [mk("shambler", "n3")];
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
@@ -95,7 +102,7 @@ describe("triples", () => {
   });
 
   it("allows a buy on a full board when it completes a triple", () => {
-    const s = fresh();
+    const s = atShop();
     s.board = [
       mk("shambler", "n1"),
       mk("shambler", "n2"),
@@ -106,7 +113,6 @@ describe("triples", () => {
       mk("militia_recruit", "m1")
     ];
     s.shop = [mk("shambler", "n3")];
-    s.gold = 10;
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     // 7 on board + 1 bought, 3 copies merge into 1 golden.
     expect(next.board.length).toBe(6);
@@ -114,34 +120,37 @@ describe("triples", () => {
   });
 
   it("still blocks a non-triple buy on a full board", () => {
-    const s = fresh();
+    const s = atShop();
     s.board = Array.from({ length: 7 }, (_, i) => mk("pixie", `w${i}`)).map((u, i) =>
       i < 2 ? u : mk("moonfae_dancer", `d${i}`)
     );
     s.shop = [mk("shambler", "n3")];
-    s.gold = 10;
     const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
     expect(next.board.length).toBe(7);
   });
 });
 
 describe("freeze", () => {
-  it("keeps the shop for one advance, then expires", () => {
-    let s = fresh();
+  it("keeps the shop to the next shop node, then expires", () => {
+    const s = atShop();
     const frozenShop = ids(s.shop);
-    s = reduce(s, { type: "FREEZE" }) as GameState;
-    s = enter(s, reachableNodes(s)[0].id);
-    expect(s.encounterIndex).toBe(0);
-    expect(ids(s.shop)).toBe(frozenShop);
-    expect(s.frozen).toBe(false);
-    s.nodeResult = "win";
-    s = enter(s, reachableNodes(s)[0].id);
-    expect(ids(s.shop)).not.toBe(frozenShop);
+    const frozen = reduce(s, { type: "FREEZE" }) as GameState;
+    expect(frozen.frozen).toBe(true);
+
+    // Entering the next shop node refreshes the shop through this same path.
+    const rng = new Rng(frozen.seed + 17);
+    const maxTier = 3;
+    generateShop(frozen, rng, maxTier);
+    expect(ids(frozen.shop)).toBe(frozenShop);
+    expect(frozen.frozen).toBe(false);
+
+    generateShop(frozen, new Rng(frozen.seed + 999), maxTier);
+    expect(ids(frozen.shop)).not.toBe(frozenShop);
   });
 });
 
 describe("draws", () => {
-  it("do nothing: no damage, no gold, no relic offer, no win or loss", () => {
+  it("do nothing: no damage, no gold, no relic offer, no draft, no win or loss", () => {
     // Two identical taunt walls with no attack cannot kill each other: a draw.
     const wall = (id: string) => ({ ...mk("iron_guard", id), attack: 0, health: 5, keywords: [] });
     const s = walkTo(fresh(), "elite"); // an elite, which would offer relics on a win
@@ -154,6 +163,7 @@ describe("draws", () => {
     expect(s.gold).toBe(before.gold);
     expect(s.health).toBe(before.health);
     expect(s.pendingRelics).toBeNull();
+    expect(s.pendingDraft).toBeNull();
     expect(s.stats.wins + s.stats.losses).toBe(0);
   });
 });
@@ -162,6 +172,12 @@ describe("hero text", () => {
   it("mage power text matches the most-common-tribe behaviour", () => {
     const mage = (heroes as { id: string; power: string }[]).find((h) => h.id === "mage")!;
     expect(mage.power).toMatch(/most common tribe/i);
+  });
+
+  it("ranger power text promises the fourth bundle", () => {
+    const ranger = (heroes as { id: string; power: string; description: string }[]).find((h) => h.id === "ranger")!;
+    expect(ranger.power).toMatch(/fourth bundle/i);
+    expect(ranger.description).toBe("Scout");
   });
 });
 
@@ -223,11 +239,43 @@ describe("node gating", () => {
   });
 });
 
+describe("shop node", () => {
+  it("generates a shop and one relic offer on entry", () => {
+    const s = atShop();
+    expect(currentEncounter(s)!.kind).toBe("shop");
+    expect(s.shop).toHaveLength(4);
+    expect(s.shopRelic === null || typeof s.shopRelic === "string").toBe(true);
+  });
+
+  it("prices units at tier + 1 and lets Haggler's Charm take 1 off", () => {
+    const s = atShop();
+    s.shop = [mk("shambler", "p1"), mk("rotcrown", "p2")];
+    expect(unitPrice(s, s.shop[0])).toBe(2); // tier 1
+    expect(unitPrice(s, s.shop[1])).toBe(7); // tier 6
+    s.relicIds = ["hagglers_charm"];
+    expect(unitPrice(s, s.shop[0])).toBe(1);
+    expect(unitPrice(s, s.shop[1])).toBe(6);
+
+    // The price is what a buy actually charges.
+    s.gold = 10;
+    const cheap = reduce(s, { type: "BUY", index: 0 }) as GameState;
+    expect(cheap.gold).toBe(9);
+  });
+
+  it("sells a unit back for 1 gold", () => {
+    const s = atShop();
+    const gold = s.gold;
+    const next = reduce(s, { type: "SELL", index: 0 }) as GameState;
+    expect(next.board.length).toBe(s.board.length - 1);
+    expect(next.gold).toBe(gold + 1);
+  });
+});
+
 describe("triple crown", () => {
-  it("gives the discovered unit a unique instance id", () => {
+  it("keeps every unit's instance id unique", () => {
     // Regression guard: every unit in shop and board keeps a unique instance id
-    // after Triple Crown adds its discovered offer.
-    const t = fresh();
+    // after Triple Crown adds its unit.
+    const t = atShop();
     t.relicIds = ["triple_crown"];
     t.board = [mk("shambler", "a1"), mk("shambler", "a2")];
     t.shop = [mk("shambler", "a3"), ...t.shop];

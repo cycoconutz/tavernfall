@@ -27,7 +27,6 @@ describe("run bot", () => {
         expect(b.state.status).toBe(a.state.status);
         expect(b.state.health).toBe(a.state.health);
         expect(b.state.gold).toBe(a.state.gold);
-        expect(b.state.tier).toBe(a.state.tier);
         expect(b.state.encounterIndex).toBe(a.state.encounterIndex);
         expect(b.state.board.map((u) => u.templateId)).toEqual(a.state.board.map((u) => u.templateId));
         expect(b.actions).toBe(a.actions);
@@ -35,7 +34,20 @@ describe("run bot", () => {
         expect(b.tribe).toBe(a.tribe);
         expect(b.relicPicks).toEqual(a.relicPicks);
         expect(b.bought).toEqual(a.bought);
+        expect(b.draftsTaken).toBe(a.draftsTaken);
+        expect(b.draftsSkipped).toBe(a.draftsSkipped);
+        expect(b.shopsVisited).toBe(a.shopsVisited);
+        expect(b.goldSpentAtShops).toBe(a.goldSpentAtShops);
+        expect(b.bossBoardStrength).toBe(a.bossBoardStrength);
+        expect(b.trace).toEqual(a.trace);
       }
     }
+  });
+
+  // Requires the real draft generator in src/game/draft.ts. If it is ever a stub
+  // that returns an empty offer, skip this test with a note: no draft can be taken.
+  it("takes drafts in a sample run", () => {
+    const run = playRun("warrior", 1, "tribal");
+    expect(run.draftsTaken).toBeGreaterThan(0);
   });
 });

@@ -63,16 +63,21 @@ function runSingle(): void {
     const result = node.fightResult ? node.fightResult.toUpperCase() : node.kind === "rest" ? "REST" : "-";
     console.log(`\nRow ${node.row}: ${node.label} (${node.kind})`);
     console.log(
-      `  entry HP ${node.healthAtEntry}/${run.state.maxHealth} gold ${node.goldAtEntry} tier ${node.tierAtEntry} board ${node.boardAtEntry.join(", ") || "-"}`
+      `  entry HP ${node.healthAtEntry}/${run.state.maxHealth} gold ${node.goldAtEntry} avgTier ${node.avgTierAtEntry.toFixed(2)} board ${node.boardAtEntry.join(", ") || "-"}`
     );
     console.log(
-      `  ${node.kind === "rest" ? "rested" : node.kind === "treasure" ? "treasure" : `fight ${result}`}  damage ${node.damageTaken}  exit HP ${node.healthAtExit} gold ${node.goldAtExit} tier ${node.tierAtExit} board ${node.boardAtExit.join(", ") || "-"}`
+      `  ${node.kind === "rest" ? "rested" : node.kind === "treasure" ? "treasure" : node.kind === "shop" ? `shop (spent ${node.goldSpent})` : `fight ${result}`}  damage ${node.damageTaken}  exit HP ${node.healthAtExit} gold ${node.goldAtExit} avgTier ${node.avgTierAtExit.toFixed(2)} board ${node.boardAtExit.join(", ") || "-"}`
     );
   }
   console.log(
-    `\nRun status: ${run.state.status}. Final HP ${run.state.health}/${run.state.maxHealth}, gold ${run.state.gold}, tier ${run.state.tier}.`
+    `\nRun status: ${run.state.status}. Final HP ${run.state.health}/${run.state.maxHealth}, gold ${run.state.gold}.`
   );
-  console.log(`Actions ${run.actions}, triples ${run.triples}, tribe ${run.tribe ?? "none"}, forced ${run.forced}.`);
+  console.log(
+    `Actions ${run.actions}, triples ${run.triples}, tribe ${run.tribe ?? "none"}, forced ${run.forced}.`
+  );
+  console.log(
+    `Shops ${run.shopsVisited}, drafts ${run.draftsTaken} taken / ${run.draftsSkipped} skipped, gold spent ${run.goldSpentAtShops}, boss board strength ${run.bossBoardStrength ?? "-"}.`
+  );
   console.log(`Relics: ${run.relicPicks.length ? run.relicPicks.join(", ") : "-"}`);
   const bought = Object.entries(run.bought)
     .sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
@@ -92,15 +97,19 @@ interface RunRecord {
   unfinished: boolean;
   finalHp: number;
   finalGold: number;
-  finalTier: number;
   triples: number;
   actions: number;
   forced: boolean;
   tribe: TribeLabel;
   deathRow: number | null;
   deathKind: string | null;
-  tierByRow: (number | null)[];
+  avgTierByRow: (number | null)[];
   damageByRow: (number | null)[];
+  shopsVisited: number;
+  draftsTaken: number;
+  draftsSkipped: number;
+  goldSpentAtShops: number;
+  bossBoardStrength: number | null;
   elites: number;
   rests: number;
   treasures: number;
@@ -113,7 +122,7 @@ interface RowStats {
   reached: number;
   deaths: number;
   avgDamage: number;
-  avgTierAtEntry: number;
+  avgUnitTier: number;
 }
 
 interface ComboReport {
@@ -124,10 +133,14 @@ interface ComboReport {
   losses: number;
   winRate: number;
   avgFinalHp: number;
-  avgFinalTier: number;
   avgGoldLeft: number;
   avgTriples: number;
   avgActions: number;
+  avgShops: number;
+  avgDraftsTaken: number;
+  avgDraftsSkipped: number;
+  avgGoldSpentAtShops: number;
+  avgBossBoardStrength: number;
   forcedRuns: number;
   unfinishedRuns: number;
   rows: RowStats[];
@@ -210,13 +223,13 @@ function toRecord(run: BotRun): RunRecord {
   const last = run.trace[run.trace.length - 1];
   const tribe: TribeLabel = run.tribe ?? dominantTribe(state) ?? "none";
 
-  const tierByRow: (number | null)[] = [];
+  const avgTierByRow: (number | null)[] = [];
   const damageByRow: (number | null)[] = [];
   let elites = 0;
   let rests = 0;
   let treasures = 0;
   for (const node of run.trace) {
-    tierByRow[node.row] = node.tierAtEntry;
+    avgTierByRow[node.row] = node.avgTierAtEntry;
     damageByRow[node.row] = node.damageTaken;
     if (node.kind === "elite") elites++;
     if (node.kind === "rest") rests++;
@@ -231,15 +244,19 @@ function toRecord(run: BotRun): RunRecord {
     unfinished: state.status === "playing",
     finalHp: state.health,
     finalGold: state.gold,
-    finalTier: state.tier,
     triples: run.triples,
     actions: run.actions,
     forced: run.forced,
     tribe,
     deathRow: won || !last ? null : last.row,
     deathKind: won || !last ? null : last.kind,
-    tierByRow,
+    avgTierByRow,
     damageByRow,
+    shopsVisited: run.shopsVisited,
+    draftsTaken: run.draftsTaken,
+    draftsSkipped: run.draftsSkipped,
+    goldSpentAtShops: run.goldSpentAtShops,
+    bossBoardStrength: run.bossBoardStrength,
     elites,
     rests,
     treasures,
@@ -253,13 +270,18 @@ function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboR
   let wins = 0;
   let hp = 0;
   let gold = 0;
-  let tier = 0;
   let triples = 0;
   let actions = 0;
   let forced = 0;
   let unfinished = 0;
   let elites = 0;
   let rests = 0;
+  let shops = 0;
+  let draftsTaken = 0;
+  let draftsSkipped = 0;
+  let goldSpent = 0;
+  let bossStrength = 0;
+  let bossStrengthRuns = 0;
 
   const unitCounts = new Map<string, number>();
   const relicCounts = new Map<string, number>();
@@ -271,11 +293,18 @@ function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboR
     if (r.won) wins++;
     hp += r.finalHp;
     gold += r.finalGold;
-    tier += r.finalTier;
     triples += r.triples;
     actions += r.actions;
     elites += r.elites;
     rests += r.rests;
+    shops += r.shopsVisited;
+    draftsTaken += r.draftsTaken;
+    draftsSkipped += r.draftsSkipped;
+    goldSpent += r.goldSpentAtShops;
+    if (r.bossBoardStrength !== null) {
+      bossStrength += r.bossBoardStrength;
+      bossStrengthRuns++;
+    }
     if (r.forced) forced++;
     if (r.unfinished) unfinished++;
 
@@ -284,7 +313,7 @@ function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboR
     if (r.deathKind) kindDeaths.set(r.deathKind, (kindDeaths.get(r.deathKind) ?? 0) + 1);
 
     for (let row = 0; row < MAP_ROWS; row++) {
-      const entryTier = r.tierByRow[row];
+      const entryTier = r.avgTierByRow[row];
       if (entryTier === undefined || entryTier === null) continue;
       rowAcc[row].reached++;
       rowAcc[row].tier += entryTier;
@@ -304,7 +333,7 @@ function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboR
     reached: acc.reached,
     deaths: acc.deaths,
     avgDamage: acc.reached > 0 ? round(acc.damage / acc.reached) : 0,
-    avgTierAtEntry: acc.reached > 0 ? round(acc.tier / acc.reached) : 0
+    avgUnitTier: acc.reached > 0 ? round(acc.tier / acc.reached) : 0
   }));
 
   const byKind = FIGHT_KINDS.map((kind) => {
@@ -335,10 +364,14 @@ function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboR
     losses,
     winRate: runs > 0 ? round(wins / runs) : 0,
     avgFinalHp: runs > 0 ? round(hp / runs) : 0,
-    avgFinalTier: runs > 0 ? round(tier / runs) : 0,
     avgGoldLeft: runs > 0 ? round(gold / runs) : 0,
     avgTriples: runs > 0 ? round(triples / runs) : 0,
     avgActions: runs > 0 ? round(actions / runs, 1) : 0,
+    avgShops: runs > 0 ? round(shops / runs, 2) : 0,
+    avgDraftsTaken: runs > 0 ? round(draftsTaken / runs, 2) : 0,
+    avgDraftsSkipped: runs > 0 ? round(draftsSkipped / runs, 2) : 0,
+    avgGoldSpentAtShops: runs > 0 ? round(goldSpent / runs, 2) : 0,
+    avgBossBoardStrength: bossStrengthRuns > 0 ? round(bossStrength / bossStrengthRuns, 1) : 0,
     forcedRuns: forced,
     unfinishedRuns: unfinished,
     rows,
@@ -385,7 +418,20 @@ function printReport(report: {
 
   console.log("\nAverages per hero and policy");
   console.log(
-    ["hero".padEnd(9), "policy".padEnd(7), "win%".padStart(6), "avgHP".padStart(6), "tier".padStart(5), "gold".padStart(5), "triples".padStart(8), "actions".padStart(8)].join(" ")
+    [
+      "hero".padEnd(9),
+      "policy".padEnd(7),
+      "win%".padStart(6),
+      "avgHP".padStart(6),
+      "gold".padStart(5),
+      "triples".padStart(8),
+      "actions".padStart(8),
+      "shops".padStart(6),
+      "draft".padStart(6),
+      "skip".padStart(5),
+      "spent".padStart(6),
+      "bossStr".padStart(8)
+    ].join(" ")
   );
   for (const c of combos) {
     console.log(
@@ -394,16 +440,22 @@ function printReport(report: {
         c.policy.padEnd(7),
         pct(c.winRate).padStart(6),
         c.avgFinalHp.toFixed(1).padStart(6),
-        c.avgFinalTier.toFixed(2).padStart(5),
         c.avgGoldLeft.toFixed(1).padStart(5),
         c.avgTriples.toFixed(2).padStart(8),
-        c.avgActions.toFixed(1).padStart(8)
+        c.avgActions.toFixed(1).padStart(8),
+        c.avgShops.toFixed(2).padStart(6),
+        c.avgDraftsTaken.toFixed(2).padStart(6),
+        c.avgDraftsSkipped.toFixed(2).padStart(5),
+        c.avgGoldSpentAtShops.toFixed(2).padStart(6),
+        c.avgBossBoardStrength.toFixed(1).padStart(8)
       ].join(" ")
     );
   }
 
   console.log("\nWhere runs die, by row (all heroes and policies)");
-  console.log(["row".padEnd(6), "deaths".padStart(7), "%loss".padStart(7), "reached".padStart(8), "avgDamage".padStart(10), "avgTier".padStart(8)].join(" "));
+  console.log(
+    ["row".padEnd(6), "deaths".padStart(7), "%loss".padStart(7), "reached".padStart(8), "avgDamage".padStart(10), "avgUnitTier".padStart(12)].join(" ")
+  );
   for (const row of overall.rows) {
     const share = overall.losses > 0 ? row.deaths / overall.losses : 0;
     console.log(
@@ -413,7 +465,7 @@ function printReport(report: {
         pct(share).padStart(7),
         String(row.reached).padStart(8),
         row.avgDamage.toFixed(2).padStart(10),
-        row.avgTierAtEntry.toFixed(2).padStart(8)
+        row.avgUnitTier.toFixed(2).padStart(12)
       ].join(" ")
     );
   }
@@ -428,6 +480,12 @@ function printReport(report: {
   }
   console.log(`Elites taken per run: ${overall.elitesPerRun.toFixed(2)}`);
   console.log(`Rests taken per run: ${overall.restsPerRun.toFixed(2)}`);
+  console.log(`Shops visited per run: ${overall.avgShops.toFixed(2)}`);
+  console.log(
+    `Drafts per run: ${overall.avgDraftsTaken.toFixed(2)} taken, ${overall.avgDraftsSkipped.toFixed(2)} skipped`
+  );
+  console.log(`Gold spent at shops per run: ${overall.avgGoldSpentAtShops.toFixed(2)}`);
+  console.log(`Board strength at the boss row: ${overall.avgBossBoardStrength.toFixed(1)}`);
 
   console.log("\nWin rate by dominant tribe (all)");
   console.log(["tribe".padEnd(9), "runs".padStart(6), "wins".padStart(6), "win%".padStart(7)].join(" "));

@@ -8,6 +8,7 @@ const KIND_GLYPH: Record<NodeKind, string> = {
   elite: "E",
   rest: "R",
   treasure: "T",
+  shop: "S",
   boss: "B"
 };
 
@@ -16,6 +17,7 @@ const KIND_LABEL: Record<NodeKind, string> = {
   elite: "Elite fight",
   rest: "Rest",
   treasure: "Treasure",
+  shop: "Shop",
   boss: "Boss fight"
 };
 
@@ -24,6 +26,7 @@ const LEGEND: { kind: NodeKind; label: string }[] = [
   { kind: "elite", label: "Elite" },
   { kind: "rest", label: "Rest" },
   { kind: "treasure", label: "Treasure" },
+  { kind: "shop", label: "Shop" },
   { kind: "boss", label: "Boss: Marrowmaw" }
 ];
 

@@ -3,13 +3,6 @@ import type { Page } from "@playwright/test";
 
 const SEED = "3";
 
-async function gold(page: Page): Promise<number> {
-  const stat = page.locator(".stat").filter({ hasText: "Gold" }).first();
-  const text = (await stat.textContent()) ?? "";
-  const value = Number(text.replace(/\D/g, ""));
-  return Number.isFinite(value) ? value : 0;
-}
-
 async function boardCount(page: Page): Promise<number> {
   const label = page.getByText(/Your board \(\d\/7\)/).first();
   if ((await label.count()) === 0) return 7;
@@ -18,13 +11,12 @@ async function boardCount(page: Page): Promise<number> {
   return match ? Number(match[1]) : 7;
 }
 
-/** Spend spare gold on units before a fight, while board and shop allow it. */
+/** Spend spare gold on units at a shop node, while board and gold allow it. */
 async function buyAffordable(page: Page): Promise<void> {
   for (let i = 0; i < 7; i++) {
-    const buy = page.getByRole("button", { name: "Buy (3)" }).first();
-    if ((await buy.count()) === 0) return;
     if ((await boardCount(page)) >= 7) return;
-    if ((await gold(page)) < 3) return;
+    const buy = page.locator("button:not([disabled])", { hasText: "Buy (" }).first();
+    if ((await buy.count()) === 0) return;
     await buy.click();
   }
 }
@@ -57,16 +49,36 @@ async function step(page: Page): Promise<Phase> {
     return "playing";
   }
 
+  // Draft: take a bundle that fits outright, otherwise skip for gold.
+  const draftHeading = page.getByRole("heading", { name: "Choose a bundle" });
+  if (await draftHeading.isVisible().catch(() => false)) {
+    const take = page.getByRole("button", { name: "Take", exact: true }).first();
+    if ((await take.count()) > 0) {
+      await take.click();
+    } else {
+      await page.getByRole("button", { name: "Skip (+2 gold)" }).click();
+    }
+    await expect(draftHeading).toHaveCount(0);
+    return "playing";
+  }
+
+  // A shop node is resolved on entry: spend, then leave for the map.
+  const leaveShop = page.getByRole("button", { name: "Leave shop" });
+  if (await leaveShop.isVisible().catch(() => false)) {
+    await buyAffordable(page);
+    await leaveShop.click();
+    return "playing";
+  }
+
   const reachable = page.locator('g[role="button"]');
   if ((await reachable.count()) > 0) {
     await reachable.first().click();
     return "playing";
   }
 
-  const fight = page.getByRole("button", { name: "Fight" });
+  const fight = page.getByRole("button", { name: /^(Fight|Rematch)$/ });
   if (await fight.isVisible().catch(() => false)) {
     if (!(await fight.isEnabled())) return "stuck";
-    await buyAffordable(page);
     await fight.click();
     await expect(page.locator(".playback-overlay")).toBeVisible();
     return "playing";
@@ -97,17 +109,17 @@ test("plays a seeded run from the map to a win or a loss", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Choose your path" })).toBeVisible();
   await expect(page.getByText("Marrowmaw").first()).toBeVisible();
 
-  // First node: buy a unit, fight, skip the playback.
+  // First node: the starting board fights right away, no shop at a fight node.
   await page.getByRole("button", { name: /Common fight, row 1,/ }).first().click();
-  await page.getByRole("button", { name: "Buy (3)" }).first().click();
+  await expect(page.getByRole("button", { name: /^Buy/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fight" })).toBeEnabled();
   await page.getByRole("button", { name: "Fight" }).click();
   await expect(page.locator(".playback-overlay")).toBeVisible();
-  await page.getByRole("button", { name: "Skip" }).click();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
   await expect(page.locator(".playback-overlay")).toHaveCount(0);
 
-  // Back on the map, then walk it to the end.
-  await expect(page.getByRole("heading", { name: "Choose your path" })).toBeVisible();
-  await page.locator('g[role="button"]').first().click();
+  // Back on the map after the draft, then walk it to the end.
+  await page.getByRole("button", { name: "Take", exact: true }).first().click();
 
   let result: Phase = "playing";
   for (let i = 0; i < 300 && result === "playing"; i++) {

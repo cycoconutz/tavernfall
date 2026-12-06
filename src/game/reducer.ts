@@ -1,8 +1,9 @@
 import type { GameState } from "./state";
 import { pushLog } from "./state";
 import type { Action } from "./actions";
-import { startRun, resolveCurrentFight, chooseNode, chooseRelic, canFight } from "./run";
-import { buy, sell, reroll, upgradeTier, toggleFreeze } from "./shop";
+import { startRun, resolveCurrentFight, chooseNode, chooseRelic, canFight, currentEncounter } from "./run";
+import { buy, sell, reroll, buyRelic, toggleFreeze } from "./shop";
+import { takeBundle, skipDraft, offerMaxTier, DRAFT_SKIP_GOLD } from "./draft";
 import { parseRunSave } from "./save";
 import { Rng } from "../sim/rng";
 
@@ -37,6 +38,7 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
       const unit = next.board[action.index];
       const ok = sell(next, action.index);
       if (ok) pushLog(next, `Sold ${unit?.templateId ?? "?"}`);
+      else pushLog(next, "Sell failed");
       return next;
     }
     case "MOVE_BOARD": {
@@ -49,18 +51,36 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
     case "REROLL": {
       // instanceCounter grows with every generated unit, so each reroll gets a fresh
       // stream while the same seed and action sequence still replays identically.
-      const ok = reroll(next, new Rng(next.seed + next.encounterIndex * 7 + next.instanceCounter * 131));
+      const enc = currentEncounter(next);
+      const maxTier = offerMaxTier(enc?.row ?? 0);
+      const ok = reroll(next, new Rng(next.seed + next.encounterIndex * 7 + next.instanceCounter * 131), maxTier);
       pushLog(next, ok ? "Rerolled shop" : "Reroll failed");
       return next;
     }
-    case "UPGRADE": {
-      const ok = upgradeTier(next);
-      pushLog(next, ok ? `Tavern tier ${next.tier}` : "Upgrade failed");
+    case "FREEZE": {
+      const ok = toggleFreeze(next);
+      pushLog(next, ok ? (next.frozen ? "Froze the shop" : "Unfroze the shop") : "Freeze failed");
       return next;
     }
-    case "FREEZE":
-      toggleFreeze(next);
+    case "BUY_RELIC": {
+      const relicId = next.shopRelic;
+      const ok = buyRelic(next);
+      if (!ok) pushLog(next, "Relic buy failed");
+      else if (relicId) pushLog(next, `Bought relic ${relicId}`);
       return next;
+    }
+    case "TAKE_BUNDLE": {
+      // Relic first, then draft: the rules enforce the order, not just the UI.
+      if (next.pendingRelics) return state;
+      if (!takeBundle(next, action.index, action.replace)) return state;
+      return next;
+    }
+    case "SKIP_DRAFT": {
+      if (next.pendingRelics) return state;
+      if (!skipDraft(next)) return state;
+      pushLog(next, `Skipped the draft (+${DRAFT_SKIP_GOLD} gold)`);
+      return next;
+    }
     case "FIGHT":
       if (!canFight(next)) return state;
       resolveCurrentFight(next);

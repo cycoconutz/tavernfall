@@ -4,9 +4,11 @@ export type Action =
   | { type: "SELL"; index: number }
   | { type: "MOVE_BOARD"; from: number; to: number }
   | { type: "REROLL" }
-  | { type: "UPGRADE" }
   | { type: "FREEZE" }
   | { type: "FIGHT" }
   | { type: "CHOOSE_NODE"; nodeId: string }
   | { type: "CHOOSE_RELIC"; relicId: string }
+  | { type: "BUY_RELIC" }
+  | { type: "TAKE_BUNDLE"; index: number; replace: number[] }
+  | { type: "SKIP_DRAFT" }
   | { type: "LOAD"; state: string }; // JSON string of GameState

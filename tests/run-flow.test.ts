@@ -11,7 +11,7 @@ import { nodesInRow } from "../src/game/map";
 import type { MapNode } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 import { findTemplate, toUnitState } from "../src/game/units";
-import { parseRunSave } from "../src/game/save";
+import { parseRunSave, serializeRun } from "../src/game/save";
 import type { UnitState } from "../src/sim/types";
 import relicsJson from "../data/relics.json";
 
@@ -45,6 +45,7 @@ function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
     s = enter(s, path[i].id);
     s.nodeResult = "win";
     s.pendingRelics = null;
+    s.pendingDraft = null;
   }
   return enter(s, path[path.length - 1].id);
 }
@@ -52,6 +53,8 @@ function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
 function wall(id: string): UnitState {
   return { ...toUnitState(findTemplate("iron_guard")!, id), attack: 0, health: 5, keywords: [] };
 }
+
+const ids = (units: { templateId: string }[]) => units.map((u) => u.templateId).join(",");
 
 describe("map reachability", () => {
   it("offers row 0 before the first choice", () => {
@@ -131,6 +134,7 @@ describe("entering nodes", () => {
         s = enter(s, path[i].id);
         s.nodeResult = "win";
         s.pendingRelics = null;
+        s.pendingDraft = null;
       }
       s.health = startHealth;
       return enter(s, path[path.length - 1].id);
@@ -146,6 +150,15 @@ describe("entering nodes", () => {
     expect(currentEncounter(s)!.enemy).toEqual([]);
     expect(canFight(s)).toBe(false);
     expect(s.pendingRelics!.length).toBeGreaterThan(0);
+  });
+
+  it("a fight node never generates a shop", () => {
+    const s = enter(fresh(), reachableNodes(fresh())[0].id);
+    expect(currentEncounter(s)!.kind).toBe("common");
+    expect(s.shop).toHaveLength(0);
+    const next = reduce(s, { type: "BUY", index: 0 }) as GameState;
+    expect(next.gold).toBe(s.gold); // no shop, so there is nothing to buy
+    expect(next.board).toEqual(s.board);
   });
 });
 
@@ -204,22 +217,18 @@ describe("save versions", () => {
 });
 
 describe("review fixes", () => {
-  it("a rest does not spend a freeze: the frozen shop reaches the next fight", () => {
-    let s = fresh();
-    const path = pathTo(s, "rest")!;
-    for (let i = 0; i < path.length - 1; i++) {
-      s = enter(s, path[i].id);
-      s.nodeResult = "win";
-      s.pendingRelics = null;
-    }
-    s.frozen = true;
-    const shopBefore = s.shop.map((u) => u.templateId);
-    s = enter(s, path[path.length - 1].id);
+  it("a fight node does not refresh or spend a frozen shop", () => {
+    let s = walkTo(fresh(), "shop");
+    const shopBefore = ids(s.shop);
+    s = reduce(s, { type: "FREEZE" }) as GameState;
     expect(s.frozen).toBe(true);
-    const fight = reachableNodes(s).find((n) => n.kind === "common" || n.kind === "elite" || n.kind === "boss")!;
-    s = enter(s, fight.id);
-    expect(s.shop.map((u) => u.templateId)).toEqual(shopBefore);
-    expect(s.frozen).toBe(false);
+
+    const target = reachableNodes(s).find((n) => n.kind !== "shop")!;
+    s = enter(s, target.id);
+    if (s.encounterIndex >= 0 && s.encounters[s.encounterIndex].kind !== "shop") {
+      expect(ids(s.shop)).toBe(shopBefore);
+      expect(s.frozen).toBe(true);
+    }
   });
 
   it("logs the real amount healed at a rest", () => {
@@ -229,6 +238,7 @@ describe("review fixes", () => {
       s = enter(s, path[i].id);
       s.nodeResult = "win";
       s.pendingRelics = null;
+      s.pendingDraft = null;
     }
     s.health = s.maxHealth - 3;
     s = enter(s, path[path.length - 1].id);
@@ -242,6 +252,7 @@ describe("review fixes", () => {
       s = enter(s, path[i].id);
       s.nodeResult = "win";
       s.pendingRelics = null;
+      s.pendingDraft = null;
     }
     s.relicIds = (relicsJson as { id: string }[]).map((r) => r.id);
     s = enter(s, path[path.length - 1].id);
@@ -252,7 +263,7 @@ describe("review fixes", () => {
 });
 
 describe("save map consistency", () => {
-  const roundTrip = (s: GameState) => parseRunSave(JSON.stringify({ version: 3, state: s }));
+  const roundTrip = (s: GameState) => parseRunSave(serializeRun(s));
 
   it("accepts a real walked state", () => {
     let s = fresh();

@@ -90,6 +90,25 @@ describe("generateMap", () => {
     }
   });
 
+  it("places 2 to 3 shops, at least one in rows 3 to 5", () => {
+    for (const map of MAPS) {
+      const shops = map.nodes.filter((node) => node.kind === "shop");
+      expect(shops.length).toBeGreaterThanOrEqual(2);
+      expect(shops.length).toBeLessThanOrEqual(3);
+      expect(shops.some((node) => node.row >= 3 && node.row <= 5)).toBe(true);
+    }
+  });
+
+  it("keeps shops out of row 0, the all-rest row and the boss row", () => {
+    for (const map of MAPS) {
+      for (const shop of map.nodes.filter((node) => node.kind === "shop")) {
+        expect(shop.row).not.toBe(0);
+        expect(shop.row).not.toBe(MAP_ROWS - 2);
+        expect(shop.row).not.toBe(MAP_ROWS - 1);
+      }
+    }
+  });
+
   it("gives every non-boss node 1 or 2 forward links", () => {
     for (const map of MAPS) {
       const byId = idMap(map);
@@ -168,5 +187,6 @@ describe("generateMap", () => {
   it("prints a sample map for eyeballing", () => {
     console.log(`\n${renderMapAscii(MAPS[0]!)}\n`);
     expect(renderMapAscii(MAPS[0]!)).toContain("B");
+    expect(renderMapAscii(MAPS[0]!)).toContain("S");
   });
 });

@@ -5,12 +5,13 @@
 import { Rng } from "../sim/rng";
 
 /**
- * Node kinds for Phase 1. Shop and event nodes arrive in Phase 2 and 4.
+ * Node kinds. Event nodes arrive in Phase 4.
  * - common, elite, boss: fights (enemy board built on entering the node)
  * - rest: heal on entering, no fight
  * - treasure: relic choice on entering, no fight
+ * - shop: the tavern (buy, sell, reroll, freeze); no fight
  */
-export type NodeKind = "common" | "elite" | "rest" | "treasure" | "boss";
+export type NodeKind = "common" | "elite" | "rest" | "treasure" | "shop" | "boss";
 
 export interface MapNode {
   /** Stable id, `r<row>c<col>`. */
@@ -38,6 +39,8 @@ export const MAP_LANES = 4;
  * - MAP_ROWS rows; the last row is exactly one boss node; the row before it is all rest.
  * - Rows 0 to MAP_ROWS - 2 have 2 to MAP_LANES nodes each, with distinct cols.
  * - Row 0 is all common. No elite in rows 0 and 1. At least 2 elites and 1 treasure on the map.
+ * - 2 to 3 shop nodes, all converted from commons in rows 2 to 6, at least one in rows 3 to 5.
+ *   Never in row 0, the all-rest row or the boss row.
  * - Every node outside the boss row has 1 or 2 `next` links, all into the following row.
  * - Every node outside row 0 has at least one incoming link (no orphans).
  * - Links never cross: for nodes a, b in one row with a.col < b.col, no link a -> x and
@@ -137,27 +140,49 @@ export function generateMap(seed: number): RunMap {
     }
   }
 
+  // Reserve one common in rows 3 to 5 as a shop anchor, so treasure, the extra
+  // rest and elites can never consume the whole band the shop guarantee needs.
+  const anchorPool = mid.filter((node) => node.row >= 3 && node.row <= 5);
+  const shopAnchor = rng.pick(anchorPool);
+  const commonTotal = () => mid.filter((node) => node.kind === "common").length;
+
   // Treasure: 1 to 2 nodes in rows 3 to 5.
-  const treasurePool = mid.filter((node) => node.row >= 3 && node.row <= 5);
+  const treasurePool = anchorPool.filter((node) => node !== shopAnchor);
   const treasureIds = new Set(rng.shuffle(treasurePool.map((node) => node.id)).slice(0, rng.int(1, 2)));
   for (const node of mid) if (treasureIds.has(node.id)) node.kind = "treasure";
 
   // At most one extra rest, in rows 4 to 6.
-  const restPool = mid.filter((node) => node.row >= 4 && node.row <= 6 && node.kind === "common");
+  const restPool = mid.filter(
+    (node) => node.row >= 4 && node.row <= 6 && node.kind === "common" && node !== shopAnchor
+  );
   if (restPool.length > 0 && rng.next() < 0.5) rng.pick(restPool).kind = "rest";
 
-  // Elites: rows 2 to 6, common-heavy, roughly a fifth of the mid map.
+  // Elites: rows 2 to 6, common-heavy, roughly a fifth of the mid map. Leave the
+  // anchor and one other common so there are always two shops.
   for (const node of mid) {
-    if (node.kind === "common" && rng.next() < 0.22) node.kind = "elite";
+    if (node.kind !== "common" || node === shopAnchor || commonTotal() <= 2) continue;
+    if (rng.next() < 0.22) node.kind = "elite";
   }
   const elites = () => mid.filter((node) => node.kind === "elite").length;
   if (elites() < 2) {
-    const commons = rng.shuffle(mid.filter((node) => node.kind === "common").map((node) => node.id));
-    for (const id of commons) {
-      if (elites() >= 2) break;
-      byId.get(id)!.kind = "elite";
+    const commons = rng.shuffle(mid.filter((node) => node.kind === "common" && node !== shopAnchor));
+    for (const node of commons) {
+      if (elites() >= 2 || commonTotal() <= 2) break;
+      node.kind = "elite";
     }
   }
+
+  // Shops: 2 to 3, converting commons only, at least one in rows 3 to 5 (the
+  // anchor). mid is rows 2 to MAP_ROWS - 3, so row 0, the all-rest row and the
+  // boss row can never receive one.
+  const shopPool = mid.filter((node) => node.kind === "common");
+  const wanted = Math.min(rng.int(2, 3), shopPool.length);
+  const chosen: MapNode[] = [shopAnchor];
+  for (const node of rng.shuffle(shopPool)) {
+    if (chosen.length >= wanted) break;
+    if (!chosen.includes(node)) chosen.push(node);
+  }
+  for (const node of chosen) node.kind = "shop";
 
   return { rows: MAP_ROWS, nodes };
 }
@@ -169,6 +194,7 @@ export function renderMapAscii(map: RunMap): string {
     elite: "E",
     rest: "R",
     treasure: "T",
+    shop: "S",
     boss: "B"
   };
   const lines: string[] = [];
