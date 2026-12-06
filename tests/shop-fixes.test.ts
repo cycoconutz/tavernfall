@@ -1,12 +1,45 @@
 import { describe, it, expect } from "vitest";
 import { reduce } from "../src/game/reducer";
 import { findTemplate, toUnitState } from "../src/game/units";
-import { resolveCurrentFight, canFight, canAdvance } from "../src/game/run";
+import { resolveCurrentFight, canFight, canAdvance, reachableNodes, currentEncounter } from "../src/game/run";
+import type { MapNode } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 import heroes from "../data/heroes.json";
 
 function fresh(heroId = "ranger"): GameState {
   return reduce(null, { type: "START", heroId, seed: 4242 }) as GameState;
+}
+
+function enter(s: GameState, nodeId: string): GameState {
+  return reduce(s, { type: "CHOOSE_NODE", nodeId }) as GameState;
+}
+
+function pathTo(s: GameState, kind: MapNode["kind"]): MapNode[] | null {
+  const queue: MapNode[][] = reachableNodes(s).map((n) => [n]);
+  while (queue.length) {
+    const path = queue.shift()!;
+    const last = path[path.length - 1];
+    if (last.kind === kind) return path;
+    for (const id of last.next) {
+      const next = s.map.nodes.find((n) => n.id === id);
+      if (next) queue.push([...path, next]);
+    }
+  }
+  return null;
+}
+
+/** Enter nodes along a real path, resolving each intermediate node. */
+function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
+  const path = pathTo(s, kind);
+  if (!path) throw new Error(`no path to ${kind}`);
+  for (let i = 0; i < path.length; i++) {
+    s = enter(s, path[i].id);
+    if (i < path.length - 1) {
+      s.nodeResult = "win";
+      s.pendingRelics = null;
+    }
+  }
+  return s;
 }
 
 function mk(templateId: string, instanceId: string, golden = false) {
@@ -97,25 +130,23 @@ describe("freeze", () => {
     let s = fresh();
     const frozenShop = ids(s.shop);
     s = reduce(s, { type: "FREEZE" }) as GameState;
-    s.nodeResult = "win";
-    s = reduce(s, { type: "ADVANCE" }) as GameState;
-    expect(s.encounterIndex).toBe(1);
+    s = enter(s, reachableNodes(s)[0].id);
+    expect(s.encounterIndex).toBe(0);
     expect(ids(s.shop)).toBe(frozenShop);
     expect(s.frozen).toBe(false);
     s.nodeResult = "win";
-    s = reduce(s, { type: "ADVANCE" }) as GameState;
+    s = enter(s, reachableNodes(s)[0].id);
     expect(ids(s.shop)).not.toBe(frozenShop);
   });
 });
 
 describe("draws", () => {
   it("do nothing: no damage, no gold, no relic offer, no win or loss", () => {
-    const s = fresh();
     // Two identical taunt walls with no attack cannot kill each other: a draw.
     const wall = (id: string) => ({ ...mk("iron_guard", id), attack: 0, health: 5, keywords: [] });
+    const s = walkTo(fresh(), "elite"); // an elite, which would offer relics on a win
     s.board = [wall("p1")];
-    s.encounterIndex = 3; // an elite, which would offer relics on a win
-    s.encounters[3].enemy = [wall("e1")];
+    currentEncounter(s)!.enemy = [wall("e1")];
     const before = { gold: s.gold, health: s.health };
     const r = resolveCurrentFight(s);
     expect(r.won).toBe(false);
@@ -134,55 +165,59 @@ describe("hero text", () => {
   });
 });
 
-function drawSetup(encounterIndex: number): GameState {
-  const s = fresh();
+function drawSetup(kind: MapNode["kind"]): GameState {
+  const s = walkTo(fresh(), kind);
   // Zero-attack walls cannot kill each other, so the fight ends in a draw.
   const wall = (id: string) => ({ ...mk("iron_guard", id), attack: 0, health: 5, keywords: [] });
   s.board = [wall("p1")];
-  s.encounterIndex = encounterIndex;
-  s.encounters[encounterIndex].enemy = [wall("e1")];
+  currentEncounter(s)!.enemy = [wall("e1")];
   return s;
 }
 
 describe("node gating", () => {
   it("a won node cannot be fought again for more gold", () => {
-    let s = fresh();
+    let s = enter(fresh(), reachableNodes(fresh())[0].id);
     s = reduce(s, { type: "FIGHT" }) as GameState;
     const after = JSON.stringify(s);
     const again = reduce(s, { type: "FIGHT" }) as GameState;
     expect(JSON.stringify(again)).toBe(after);
   });
 
-  it("cannot advance past an unfought fight node", () => {
+  it("cannot enter a next node past an unfought fight node", () => {
     const s = fresh();
     expect(canAdvance(s)).toBe(false);
-    const next = reduce(s, { type: "ADVANCE" }) as GameState;
-    expect(next.encounterIndex).toBe(0);
+    const inside = enter(s, reachableNodes(s)[0].id);
+    const current = currentEncounter(inside)!;
+    const node = inside.map.nodes.find((n) => n.id === current.nodeId)!;
+    const target = node.next[0];
+    const blocked = reduce(inside, { type: "CHOOSE_NODE", nodeId: target }) as GameState;
+    expect(blocked.encounterIndex).toBe(inside.encounterIndex);
+    expect(inside.encounters).toHaveLength(1);
   });
 
   it("a normal draw allows moving on or a rematch", () => {
-    let s = drawSetup(0);
+    let s = drawSetup("common");
     s = reduce(s, { type: "FIGHT" }) as GameState;
     expect(s.nodeResult).toBe("draw");
     expect(canFight(s)).toBe(true);
     expect(canAdvance(s)).toBe(true);
+    expect(reachableNodes(s).length).toBeGreaterThan(0);
   });
 
   it("a boss draw forces a rematch instead of ending the run", () => {
-    const bossIndex = fresh().encounters.findIndex((e) => e.kind === "boss");
-    let s = drawSetup(bossIndex);
+    let s = drawSetup("boss");
+    const bossIndex = s.encounterIndex;
     s = reduce(s, { type: "FIGHT" }) as GameState;
     expect(s.nodeResult).toBe("draw");
     expect(canAdvance(s)).toBe(false);
     expect(canFight(s)).toBe(true);
-    s = reduce(s, { type: "ADVANCE" }) as GameState;
+    s = reduce(s, { type: "CHOOSE_NODE", nodeId: "r0c0" }) as GameState;
     expect(s.status).toBe("playing");
     expect(s.encounterIndex).toBe(bossIndex);
   });
 
   it("rest nodes advance without a fight", () => {
-    const s = fresh();
-    s.encounterIndex = s.encounters.findIndex((e) => e.kind === "rest");
+    const s = walkTo(fresh(), "rest");
     expect(canFight(s)).toBe(false);
     expect(canAdvance(s)).toBe(true);
   });

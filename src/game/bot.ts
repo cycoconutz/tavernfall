@@ -3,7 +3,8 @@ import type { Action } from "./actions";
 import type { GameState, Encounter } from "./state";
 import type { Tribe, UnitState } from "../sim/types";
 import { findTemplate } from "./units";
-import { canAdvance, canFight } from "./run";
+import { canFight, currentEncounter, reachableNodes } from "./run";
+import type { MapNode } from "./map";
 import { SHOP, Tiers } from "./shop";
 import { relicUpgradeCost } from "./relics";
 
@@ -29,6 +30,8 @@ const BOARD_SIZE = 7;
 
 export interface BotNodeTrace {
   encounterIndex: number;
+  /** Map row of the node. */
+  row: number;
   label: string;
   kind: Encounter["kind"];
   tierAtEntry: number;
@@ -260,29 +263,73 @@ function nextOrderAction(state: GameState): Action | null {
   return null;
 }
 
+function boardPower(state: GameState): number {
+  return state.board.reduce((sum, u) => sum + u.attack + u.health, 0);
+}
+
+/** "Decent" is deliberately simple: a developed board, not just a hero power. */
+function boardIsDecent(state: GameState): boolean {
+  return state.board.length >= 3 && boardPower(state) >= 15;
+}
+
+/**
+ * Node policy, in priority order: treasure always, rest when hurt, elite when
+ * healthy with a developed board, otherwise common. Ties go to the lowest col.
+ */
+function chooseNextNode(state: GameState, nodes: MapNode[]): Action {
+  const byCol = [...nodes].sort((a, b) => a.col - b.col || compare(a.id, b.id));
+  const ofKind = (kind: MapNode["kind"]) => byCol.find((n) => n.kind === kind);
+
+  const treasure = ofKind("treasure");
+  if (treasure) return { type: "CHOOSE_NODE", nodeId: treasure.id };
+
+  const hpShare = state.maxHealth > 0 ? state.health / state.maxHealth : 0;
+  if (hpShare < 0.5) {
+    const rest = ofKind("rest");
+    if (rest) return { type: "CHOOSE_NODE", nodeId: rest.id };
+  }
+
+  if (hpShare >= 0.6 && boardIsDecent(state)) {
+    const elite = ofKind("elite");
+    if (elite) return { type: "CHOOSE_NODE", nodeId: elite.id };
+  }
+
+  const common = ofKind("common");
+  if (common) return { type: "CHOOSE_NODE", nodeId: common.id };
+
+  return { type: "CHOOSE_NODE", nodeId: byCol[0].id };
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function forcedAction(state: GameState, enc: Encounter): Action | null {
   // Leave a resolved node first (wins, losses and non-boss draws).
-  if (state.nodeResult !== null && canAdvance(state)) return { type: "ADVANCE" };
+  const nodes = reachableNodes(state);
+  if (nodes.length > 0) return chooseNextNode(state, nodes);
   // A boss draw never repeats identically only if the board changes.
   if (enc.kind === "boss" && state.board.length > 0) return { type: "SELL", index: 0 };
   if (canFight(state)) return { type: "FIGHT" };
-  if (canAdvance(state)) return { type: "ADVANCE" };
   if (state.board.length > 0) return { type: "SELL", index: 0 };
   return null;
 }
 
 function chooseAction(state: GameState, ctx: BotContext): Action | null {
-  const enc = state.encounters[state.encounterIndex];
-  if (!enc) return null;
-
   if (state.pendingRelics) {
     return { type: "CHOOSE_RELIC", relicId: pickRelic(state.pendingRelics, ctx.tribe ?? dominantTribe(state)) };
   }
 
+  const nodes = reachableNodes(state);
+  if (nodes.length > 0) return chooseNextNode(state, nodes);
+
+  const enc = currentEncounter(state);
+  if (!enc) return null;
+
   if (ctx.forced) return forcedAction(state, enc);
 
   if (state.nodeResult === null) {
-    if (enc.kind === "rest") return { type: "ADVANCE" };
+    if (enc.kind === "rest" || enc.kind === "treasure") return null;
     if (!ctx.shopDone) {
       const shop = chooseShopAction(state, ctx);
       if (shop) return shop;
@@ -292,12 +339,11 @@ function chooseAction(state: GameState, ctx: BotContext): Action | null {
     const order = nextOrderAction(state);
     if (order) return order;
     if (canFight(state)) return { type: "FIGHT" };
-    if (canAdvance(state)) return { type: "ADVANCE" };
     return null;
   }
 
   if (state.nodeResult === "draw") {
-    if (enc.kind !== "boss") return canAdvance(state) ? { type: "ADVANCE" } : null;
+    if (enc.kind !== "boss") return null;
     // A deterministic rematch needs a different board to have a different result.
     if (ctx.needBoardChange) {
       ctx.needBoardChange = false;
@@ -311,7 +357,7 @@ function chooseAction(state: GameState, ctx: BotContext): Action | null {
     return null;
   }
 
-  return canAdvance(state) ? { type: "ADVANCE" } : null;
+  return null;
 }
 
 function ensureTrace(trace: BotNodeTrace[], state: GameState, enc: Encounter): BotNodeTrace {
@@ -319,6 +365,7 @@ function ensureTrace(trace: BotNodeTrace[], state: GameState, enc: Encounter): B
   if (last && last.encounterIndex === state.encounterIndex) return last;
   const entry: BotNodeTrace = {
     encounterIndex: state.encounterIndex,
+    row: enc.row,
     label: enc.label,
     kind: enc.kind,
     tierAtEntry: state.tier,
@@ -349,7 +396,7 @@ export function playRun(
   const ctx: BotContext = {
     policy,
     tribe: null,
-    nodeIndex: state.encounterIndex,
+    nodeIndex: -1,
     shopDone: false,
     upgradeDone: false,
     rerolls: 0,
@@ -376,9 +423,8 @@ export function playRun(
       ctx.needBoardChange = false;
     }
 
-    const enc = state.encounters[state.encounterIndex];
-    if (!enc) break;
-    const nodeTrace = ensureTrace(trace, state, enc);
+    const enc = currentEncounter(state);
+    const nodeTrace = enc ? ensureTrace(trace, state, enc) : null;
 
     for (const unit of state.board) if (unit.golden) goldenSeen.add(unit.instanceId);
 
@@ -396,17 +442,19 @@ export function playRun(
     const buyTemplate = action.type === "BUY" ? state.shop[action.index]?.templateId : undefined;
 
     const next = reduce(state, action) as GameState | null;
-    if (!next) break;
+    if (!next || next === state) break;
     state = next;
     actions++;
     onStep?.(state);
 
-    nodeTrace.tierAtExit = state.tier;
-    nodeTrace.goldAtExit = state.gold;
-    nodeTrace.healthAtExit = state.health;
-    nodeTrace.boardAtExit = state.board.map((u) => u.templateId);
+    if (nodeTrace && state.encounterIndex === nodeTrace.encounterIndex) {
+      nodeTrace.tierAtExit = state.tier;
+      nodeTrace.goldAtExit = state.gold;
+      nodeTrace.healthAtExit = state.health;
+      nodeTrace.boardAtExit = state.board.map((u) => u.templateId);
+    }
 
-    if (action.type === "FIGHT") {
+    if (action.type === "FIGHT" && nodeTrace) {
       nodeTrace.fights++;
       nodeTrace.damageTaken += Math.max(0, healthBefore - state.health);
       if (state.nodeResult) nodeTrace.fightResult = state.nodeResult;

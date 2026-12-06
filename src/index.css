@@ -61,6 +61,111 @@ button, input { min-height: 40px; }
   z-index: 5;
 }
 
+/* --- Act map --- */
+.map-card { overflow: hidden; }
+.map-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.map-heading h2 { margin: 0; }
+.map-heading button { margin-left: auto; }
+.map-note {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+.map-figure { width: 100%; height: 420px; }
+.map-svg { display: block; width: 100%; height: 100%; }
+.map-edge { stroke: #2a3340; stroke-width: 2; }
+.map-edge.is-walked { stroke: #3b6fd4; stroke-width: 3; }
+.map-node-body {
+  fill: #1b2330;
+  stroke: #3a4758;
+  stroke-width: 2;
+}
+.map-node-glyph {
+  fill: #cbd5e1;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  pointer-events: none;
+  user-select: none;
+}
+.map-node.is-elite .map-node-body { fill: #22162e; stroke: #a855f7; }
+.map-node.is-elite .map-node-glyph { fill: #d8b4fe; }
+.map-node.is-rest .map-node-body { fill: #10241c; stroke: #34d399; }
+.map-node.is-rest .map-node-glyph { fill: #6ee7b7; }
+.map-node.is-treasure .map-node-body { fill: #2a2410; stroke: #fbbf24; }
+.map-node.is-treasure .map-node-glyph { fill: #fde68a; }
+.map-node.is-boss .map-node-body { fill: #2a1416; stroke: #ef4444; stroke-width: 3; }
+.map-node.is-boss .map-node-glyph { fill: #fca5a5; }
+.map-node.is-visited .map-node-body { fill: #1e3a8a; stroke: #60a5fa; }
+.map-node.is-visited .map-node-glyph { fill: #dbeafe; }
+.map-node.is-future { opacity: 0.34; }
+.map-node.is-boss.is-future { opacity: 0.92; }
+.map-node-current {
+  fill: none;
+  stroke: #e8eef5;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  opacity: 0.9;
+}
+.map-node-halo {
+  fill: none;
+  stroke: #60a5fa;
+  stroke-width: 2;
+  opacity: 0;
+  pointer-events: none;
+}
+.map-node.is-reachable { cursor: pointer; }
+.map-node.is-reachable .map-node-body { stroke: #93c5fd; stroke-width: 2.5; }
+.map-node.is-reachable:hover .map-node-body { fill: #24344a; }
+.map-node.is-reachable:focus { outline: none; }
+.map-node.is-reachable:focus-visible .map-node-body { stroke: #dbeafe; stroke-width: 3; }
+.map-node.is-reachable:focus-visible .map-node-halo { opacity: 1; stroke: #dbeafe; }
+.map-boss-label {
+  fill: #fca5a5;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.map-node.is-future .map-boss-label { fill: #f87171; }
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #9fb0c5;
+}
+.map-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.map-key {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #3a4758;
+  background: #1b2330;
+}
+.map-key-elite { border-color: #a855f7; }
+.map-key-rest { border-color: #34d399; }
+.map-key-treasure { border-color: #fbbf24; }
+.map-key-boss { border-color: #ef4444; }
+
+@keyframes map-node-pulse {
+  0%, 100% { opacity: 0.12; }
+  50% { opacity: 0.55; }
+}
+.map-node.is-reachable .map-node-halo { animation: map-node-pulse 2s ease-in-out infinite; }
+.map-readonly .map-node-halo { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .map-node.is-reachable .map-node-halo { animation: none; opacity: 0.35; }
+}
+
 /* --- Fight playback overlay --- */
 .playback-overlay {
   position: fixed;
@@ -96,6 +201,8 @@ button, input { min-height: 40px; }
   .unit { min-width: 64px; padding: 6px; }
   .unit img { width: 48px; height: 48px; }
   button { padding: 8px 10px; min-height: 44px; }
+  .map-figure { height: 360px; }
+  .map-legend { gap: 4px 10px; }
 }
 
 @media (max-width: 480px) {

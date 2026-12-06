@@ -9,7 +9,7 @@ import relicsJson from "../../data/relics.json";
 // envelope existed (a bare GameState at the run key) are read as the current
 // version, since that is where the key already pointed when versioning landed.
 
-export const CURRENT_SAVE_VERSION = 2;
+export const CURRENT_SAVE_VERSION = 3;
 
 // --- schemas -------------------------------------------------------------
 
@@ -83,10 +83,27 @@ export const combatEventSchema = z.discriminatedUnion("kind", [
   })
 ]);
 
+export const nodeKindSchema = z.enum(["common", "elite", "rest", "treasure", "boss"]);
+
+export const mapNodeSchema = z.object({
+  id: z.string(),
+  row: z.number(),
+  col: z.number(),
+  kind: nodeKindSchema,
+  next: z.array(z.string())
+});
+
+export const runMapSchema = z.object({
+  rows: z.number(),
+  nodes: z.array(mapNodeSchema)
+});
+
 export const encounterSchema = z.object({
   id: z.string(),
   label: z.string(),
-  kind: z.enum(["common", "elite", "rest", "boss"]),
+  kind: nodeKindSchema,
+  nodeId: z.string(),
+  row: z.number(),
   enemy: z.array(unitStateSchema)
 });
 
@@ -103,6 +120,7 @@ export const gameStateSchema = z.object({
   freeBuysLeft: z.number(),
   instanceCounter: z.number(),
   seed: z.number(),
+  map: runMapSchema,
   encounterIndex: z.number(),
   encounters: z.array(encounterSchema),
   relicIds: z.array(z.string()),
@@ -130,9 +148,10 @@ export type Migrations = Record<number, (raw: unknown) => unknown>;
 
 /**
  * Keyed by the version being stepped *from*. Version 1 predates the five-tribe
- * roster and holds template ids that no longer exist, so it has no migration
- * and is discarded by the loader. Add entries here only for shapes that can be
- * repaired without guessing.
+ * roster and holds template ids that no longer exist, so it has no migration.
+ * Version 2 holds the old linear encounter list with no map, which cannot be
+ * repaired without inventing a path, so it has no migration either. Saves from
+ * both are discarded and the player starts fresh.
  */
 export const migrations: Migrations = {};
 
@@ -145,8 +164,34 @@ const KNOWN_RELIC_IDS = new Set((relicsJson as { id: string }[]).map((r) => r.id
 
 /** Cheap structural sanity beyond the schema; an impossible state starts fresh. */
 function stateIsConsistent(state: GameState): boolean {
-  if (state.encounterIndex < 0 || state.encounterIndex > state.encounters.length) return false;
+  if (state.encounterIndex < -1 || state.encounterIndex > state.encounters.length - 1) return false;
   if (state.status === "playing" && state.health <= 0) return false;
+  return mapIsConsistent(state);
+}
+
+/**
+ * The map must be one the generator could have made, and the walked path must
+ * follow its links. A dangling link would leave the player with no way on.
+ */
+function mapIsConsistent(state: GameState): boolean {
+  const { map } = state;
+  if (map.rows < 2) return false;
+  const byId = new Map(map.nodes.map((n) => [n.id, n]));
+  if (byId.size !== map.nodes.length) return false;
+  if (map.nodes.filter((n) => n.kind === "boss").length !== 1) return false;
+  for (const node of map.nodes) {
+    if (node.row < 0 || node.row >= map.rows) return false;
+    if (node.kind === "boss" ? node.row !== map.rows - 1 || node.next.length > 0 : node.next.length === 0) return false;
+    for (const id of node.next) {
+      const to = byId.get(id);
+      if (!to || to.row !== node.row + 1) return false;
+    }
+  }
+  for (let i = 0; i < state.encounters.length; i++) {
+    const node = byId.get(state.encounters[i]!.nodeId);
+    if (!node) return false;
+    if (i === 0 ? node.row !== 0 : !byId.get(state.encounters[i - 1]!.nodeId)!.next.includes(node.id)) return false;
+  }
   return true;
 }
 

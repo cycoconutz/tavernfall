@@ -16,10 +16,19 @@ test("hero grid collapses to a single column on narrow screens", async ({ page }
   expect(cols.trim().split(/\s+/).length).toBe(1);
 });
 
-test("core run flow works on touch", async ({ page }) => {
+test("core run flow works on touch, map included", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Start run" }).first().tap();
   await expect(page.getByText(/HP/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Choose your path" })).toBeVisible();
+  await expect(page.getByText("Marrowmaw").first()).toBeVisible();
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  await page.getByRole("button", { name: /Common fight, row 1,/ }).first().tap();
   await page.getByRole("button", { name: /Buy/ }).first().tap();
   await expect(page.getByText("Your board (1/7)")).toBeVisible();
 });

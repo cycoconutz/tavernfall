@@ -7,6 +7,6 @@ export type Action =
   | { type: "UPGRADE" }
   | { type: "FREEZE" }
   | { type: "FIGHT" }
-  | { type: "ADVANCE" }
+  | { type: "CHOOSE_NODE"; nodeId: string }
   | { type: "CHOOSE_RELIC"; relicId: string }
   | { type: "LOAD"; state: string }; // JSON string of GameState

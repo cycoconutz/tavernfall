@@ -1,10 +1,14 @@
 import type { UnitState } from "../sim/types";
 import type { CombatEvent } from "../sim/types";
+import type { NodeKind, RunMap } from "./map";
 
 export interface Encounter {
   id: string;
   label: string;
-  kind: "common" | "elite" | "rest" | "boss";
+  kind: NodeKind;
+  /** Map node this encounter belongs to. */
+  nodeId: string;
+  row: number;
   enemy: UnitState[];
 }
 
@@ -21,8 +25,12 @@ export interface GameState {
   freeBuysLeft: number;
   instanceCounter: number;
   seed: number;
-  encounterIndex: number;
+  /** The act map generated at run start. */
+  map: RunMap;
+  /** The path walked so far, one Encounter per entered node. */
   encounters: Encounter[];
+  /** Index of the current entered node; -1 before the first choice. */
+  encounterIndex: number;
   relicIds: string[];
   pendingRelics: string[] | null;
   log: string[];
@@ -30,7 +38,7 @@ export interface GameState {
   lastFight: string[];
   lastFightLog: CombatEvent[];
   stats: { wins: number; losses: number };
-  /** Result of the fight at the current node; null until fought. Reset on advance. */
+  /** Result of the fight at the current node; null until fought. Reset on entering a node. */
   nodeResult: "win" | "loss" | "draw" | null;
   status: "playing" | "won" | "lost";
 }

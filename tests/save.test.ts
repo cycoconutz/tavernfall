@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { reduce } from "../src/game/reducer";
 import type { GameState } from "../src/game/state";
+import { reachableNodes } from "../src/game/run";
 import {
   CURRENT_SAVE_VERSION,
   migrations,
@@ -21,8 +22,10 @@ describe("versioned saves", () => {
   it("round trips a played run through save and load", () => {
     let s = fresh(1234);
     s = reduce(s, { type: "BUY", index: 0 }) as GameState;
+    s = reduce(s, { type: "CHOOSE_NODE", nodeId: reachableNodes(s)[0].id }) as GameState;
     s = reduce(s, { type: "FIGHT" }) as GameState;
-    s = reduce(s, { type: "ADVANCE" }) as GameState;
+    expect(s.encounterIndex).toBe(0);
+    s = reduce(s, { type: "CHOOSE_NODE", nodeId: reachableNodes(s)[0].id }) as GameState;
     expect(s.encounterIndex).toBe(1);
 
     const loaded = parseRunSave(serializeRun(s));
@@ -36,7 +39,7 @@ describe("versioned saves", () => {
     expect(raw.state.heroId).toBe("ranger");
   });
 
-  it("loads a legacy bare run object at the v2 key", () => {
+  it("loads a legacy bare run object at the current key", () => {
     const s = fresh(99);
     const loaded = parseRunSave(JSON.stringify(s));
     expect(loaded).toEqual(jsonClone(s));
@@ -63,14 +66,14 @@ describe("versioned saves", () => {
   });
 
   it("returns null for wrong shapes", () => {
-    expect(parseRunSave(JSON.stringify({ version: 2, state: {} }))).toBeNull();
+    expect(parseRunSave(JSON.stringify({ version: CURRENT_SAVE_VERSION, state: {} }))).toBeNull();
     expect(
-      parseRunSave(JSON.stringify({ version: 2, state: { ...fresh(), health: "30" } }))
+      parseRunSave(JSON.stringify({ version: CURRENT_SAVE_VERSION, state: { ...fresh(), health: "30" } }))
     ).toBeNull();
     expect(
-      parseRunSave(JSON.stringify({ version: 2, state: { ...fresh(), board: "nope" } }))
+      parseRunSave(JSON.stringify({ version: CURRENT_SAVE_VERSION, state: { ...fresh(), board: "nope" } }))
     ).toBeNull();
-    expect(parseRunSave(JSON.stringify({ version: 2 }))).toBeNull();
+    expect(parseRunSave(JSON.stringify({ version: CURRENT_SAVE_VERSION }))).toBeNull();
   });
 
   it("returns null for an unknown unit template id on board, shop or enemy", () => {
@@ -82,7 +85,7 @@ describe("versioned saves", () => {
     inShop.shop[0].templateId = "not_a_unit";
     expect(parseRunSave(serializeRun(inShop))).toBeNull();
 
-    const enemy = fresh();
+    const enemy = reduce(fresh(), { type: "CHOOSE_NODE", nodeId: reachableNodes(fresh())[0].id }) as GameState;
     enemy.encounters[0].enemy[0].templateId = "not_a_unit";
     expect(parseRunSave(serializeRun(enemy))).toBeNull();
   });
@@ -110,14 +113,22 @@ describe("versioned saves", () => {
     expect(migrations[1]).toBeUndefined();
   });
 
-  it("runs a migration from version 1 to 2", () => {
+  it("discards a version 2 linear save, which has no migration", () => {
+    const s = jsonClone(fresh()) as unknown as Record<string, unknown>;
+    delete s.map;
+    expect(parseRunSave(JSON.stringify({ version: 2, state: s }))).toBeNull();
+    expect(migrations[2]).toBeUndefined();
+  });
+
+  it("runs a migration from the previous version to the current one", () => {
+    const from = CURRENT_SAVE_VERSION - 1;
     const s = jsonClone(fresh()) as GameState & { obsolete?: boolean };
     s.heroId = "legacy_hero";
     s.obsolete = true;
     let calls = 0;
 
-    const loaded = parseRunSave(JSON.stringify({ version: 1, state: s }), {
-      1: (raw) => {
+    const loaded = parseRunSave(JSON.stringify({ version: from, state: s }), {
+      [from]: (raw) => {
         calls++;
         const next = { ...(raw as Record<string, unknown>) };
         delete next.obsolete;
@@ -179,8 +190,21 @@ describe("save schema against real play", () => {
   });
 
   it("rejects an encounter index out of range", () => {
-    const s = fresh();
-    s.encounterIndex = s.encounters.length + 3;
+    const freshRun = fresh();
+    expect(parseRunSave(serializeRun(freshRun))).not.toBeNull(); // -1 is the valid start
+
+    const tooHigh = fresh();
+    tooHigh.encounterIndex = tooHigh.encounters.length;
+    expect(parseRunSave(serializeRun(tooHigh))).toBeNull();
+
+    const tooLow = fresh();
+    tooLow.encounterIndex = -2;
+    expect(parseRunSave(serializeRun(tooLow))).toBeNull();
+  });
+
+  it("rejects an encounter whose node is not on the map", () => {
+    const s = reduce(fresh(), { type: "CHOOSE_NODE", nodeId: reachableNodes(fresh())[0].id }) as GameState;
+    s.encounters[0].nodeId = "r99c99";
     expect(parseRunSave(serializeRun(s))).toBeNull();
   });
 

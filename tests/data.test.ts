@@ -3,7 +3,9 @@ import units from "../data/units.json";
 import bosses from "../data/bosses.json";
 import heroes from "../data/heroes.json";
 import relics from "../data/relics.json";
-import { startRun } from "../src/game/run";
+import { startRun, reachableNodes, currentEncounter } from "../src/game/run";
+import { reduce } from "../src/game/reducer";
+import type { GameState } from "../src/game/state";
 
 const TRIBES = ["plants", "zombies", "fairies", "humans", "dwarves"];
 
@@ -109,8 +111,18 @@ describe("bosses", () => {
   });
 
   it("runs the boss encounter against Marrowmaw", () => {
-    const state = startRun("warrior", 1);
-    const bossEncounter = state.encounters.find((e) => e.kind === "boss")!;
+    let state = startRun("warrior", 1);
+    // Walk real map edges to the boss, resolving each node on the way.
+    while (currentEncounter(state)?.kind !== "boss") {
+      const reachable = reachableNodes(state);
+      const target = reachable.find((n) => n.kind === "boss") ?? reachable[0];
+      state = reduce(state, { type: "CHOOSE_NODE", nodeId: target.id }) as GameState;
+      if (currentEncounter(state)?.kind !== "boss") {
+        state.nodeResult = "win";
+        state.pendingRelics = null;
+      }
+    }
+    const bossEncounter = currentEncounter(state)!;
     expect(bossEncounter.label).toBe("Marrowmaw");
     expect(bossEncounter.enemy[0].templateId).toBe("marrowmaw");
     expect((bosses as any[]).find((b) => b.id === "marrowmaw")).toMatchObject({

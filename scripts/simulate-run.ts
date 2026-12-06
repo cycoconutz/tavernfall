@@ -6,6 +6,7 @@ import { POLICIES, playRun, dominantTribe, MAX_ACTIONS_PER_NODE, MAX_ACTIONS_PER
 import type { BotRun, Policy } from "../src/game/bot";
 import { findTemplate } from "../src/game/units";
 import { findRelic } from "../src/game/relics";
+import { MAP_ROWS } from "../src/game/map";
 import type { Tribe } from "../src/sim/types";
 
 // ---------------------------------------------------------------------------
@@ -34,6 +35,7 @@ const HEROES: string[] = (heroesJson as { id: string }[]).map((h) => h.id);
 const TRIBE_ORDER: Tribe[] = ["plants", "zombies", "fairies", "humans", "dwarves"];
 const TRIBE_LABELS = [...TRIBE_ORDER, "none"] as const;
 type TribeLabel = (typeof TRIBE_LABELS)[number];
+const FIGHT_KINDS = ["common", "elite", "boss"] as const;
 
 const singleMode = flag("single") || (!flag("batch") && !flag("seeds"));
 
@@ -59,14 +61,12 @@ function runSingle(): void {
   console.log(`== Tavernfall run: ${heroId}, seed ${seed}, ${policy} ==`);
   for (const node of run.trace) {
     const result = node.fightResult ? node.fightResult.toUpperCase() : node.kind === "rest" ? "REST" : "-";
-    console.log(
-      `\nEncounter ${node.encounterIndex + 1}: ${node.label} (${node.kind})`
-    );
+    console.log(`\nRow ${node.row}: ${node.label} (${node.kind})`);
     console.log(
       `  entry HP ${node.healthAtEntry}/${run.state.maxHealth} gold ${node.goldAtEntry} tier ${node.tierAtEntry} board ${node.boardAtEntry.join(", ") || "-"}`
     );
     console.log(
-      `  ${node.kind === "rest" ? "rested" : `fight ${result}`}  damage ${node.damageTaken}  exit HP ${node.healthAtExit} gold ${node.goldAtExit} tier ${node.tierAtExit} board ${node.boardAtExit.join(", ") || "-"}`
+      `  ${node.kind === "rest" ? "rested" : node.kind === "treasure" ? "treasure" : `fight ${result}`}  damage ${node.damageTaken}  exit HP ${node.healthAtExit} gold ${node.goldAtExit} tier ${node.tierAtExit} board ${node.boardAtExit.join(", ") || "-"}`
     );
   }
   console.log(
@@ -84,12 +84,6 @@ function runSingle(): void {
 // Batch report
 // ---------------------------------------------------------------------------
 
-interface EncounterMeta {
-  index: number;
-  label: string;
-  kind: string;
-}
-
 interface RunRecord {
   heroId: string;
   policy: Policy;
@@ -103,11 +97,23 @@ interface RunRecord {
   actions: number;
   forced: boolean;
   tribe: TribeLabel;
-  deathLabel: string | null;
-  tierByEncounter: (number | null)[];
-  damageByEncounter: (number | null)[];
+  deathRow: number | null;
+  deathKind: string | null;
+  tierByRow: (number | null)[];
+  damageByRow: (number | null)[];
+  elites: number;
+  rests: number;
+  treasures: number;
   bought: Record<string, number>;
   relics: string[];
+}
+
+interface RowStats {
+  row: number;
+  reached: number;
+  deaths: number;
+  avgDamage: number;
+  avgTierAtEntry: number;
 }
 
 interface ComboReport {
@@ -124,16 +130,10 @@ interface ComboReport {
   avgActions: number;
   forcedRuns: number;
   unfinishedRuns: number;
-  deaths: { label: string; count: number; shareOfLosses: number }[];
-  encounters: {
-    index: number;
-    label: string;
-    kind: string;
-    reached: number;
-    deaths: number;
-    avgDamage: number;
-    avgTierAtEntry: number;
-  }[];
+  rows: RowStats[];
+  byKind: { kind: string; deaths: number; shareOfLosses: number }[];
+  elitesPerRun: number;
+  restsPerRun: number;
   topUnits: { id: string; name: string; count: number }[];
   topRelics: { id: string; name: string; count: number }[];
   tribes: { tribe: TribeLabel; runs: number; wins: number; winRate: number }[];
@@ -153,16 +153,12 @@ function runBatch(): void {
   const seedStart = Math.floor(Number(option("seed-start", "1"))) || 1;
 
   const runs: RunRecord[] = [];
-  let meta: EncounterMeta[] = [];
 
   for (const heroId of HEROES) {
     for (const policy of POLICIES) {
       for (let i = 0; i < seeds; i++) {
         const seed = seedStart + i;
         const run = playRun(heroId, seed, policy);
-        if (meta.length === 0) {
-          meta = run.state.encounters.map((e, index) => ({ index, label: e.label, kind: e.kind }));
-        }
         runs.push(toRecord(run));
       }
     }
@@ -171,10 +167,10 @@ function runBatch(): void {
   const combos: ComboReport[] = [];
   for (const heroId of HEROES) {
     for (const policy of POLICIES) {
-      combos.push(aggregate(heroId, policy, runs.filter((r) => r.heroId === heroId && r.policy === policy), meta));
+      combos.push(aggregate(heroId, policy, runs.filter((r) => r.heroId === heroId && r.policy === policy)));
     }
   }
-  const overall = aggregate("all", "all", runs, meta);
+  const overall = aggregate("all", "all", runs);
   const report = {
     meta: {
       deterministic: true,
@@ -192,7 +188,7 @@ function runBatch(): void {
     runs
   };
 
-  printReport(report, meta);
+  printReport(report);
 
   const scriptDir = dirname(fileURLToPath(import.meta.url));
   const outPath = resolve(scriptDir, "out", "sim-report.json");
@@ -214,11 +210,17 @@ function toRecord(run: BotRun): RunRecord {
   const last = run.trace[run.trace.length - 1];
   const tribe: TribeLabel = run.tribe ?? dominantTribe(state) ?? "none";
 
-  const tierByEncounter: (number | null)[] = [];
-  const damageByEncounter: (number | null)[] = [];
+  const tierByRow: (number | null)[] = [];
+  const damageByRow: (number | null)[] = [];
+  let elites = 0;
+  let rests = 0;
+  let treasures = 0;
   for (const node of run.trace) {
-    tierByEncounter[node.encounterIndex] = node.tierAtEntry;
-    damageByEncounter[node.encounterIndex] = node.damageTaken;
+    tierByRow[node.row] = node.tierAtEntry;
+    damageByRow[node.row] = node.damageTaken;
+    if (node.kind === "elite") elites++;
+    if (node.kind === "rest") rests++;
+    if (node.kind === "treasure") treasures++;
   }
 
   return {
@@ -234,20 +236,19 @@ function toRecord(run: BotRun): RunRecord {
     actions: run.actions,
     forced: run.forced,
     tribe,
-    deathLabel: won ? null : last?.label ?? null,
-    tierByEncounter,
-    damageByEncounter,
+    deathRow: won || !last ? null : last.row,
+    deathKind: won || !last ? null : last.kind,
+    tierByRow,
+    damageByRow,
+    elites,
+    rests,
+    treasures,
     bought: run.bought,
     relics: run.relicPicks
   };
 }
 
-function aggregate(
-  heroId: string,
-  policy: string,
-  records: RunRecord[],
-  meta: EncounterMeta[]
-): ComboReport {
+function aggregate(heroId: string, policy: string, records: RunRecord[]): ComboReport {
   const runs = records.length;
   let wins = 0;
   let hp = 0;
@@ -257,11 +258,13 @@ function aggregate(
   let actions = 0;
   let forced = 0;
   let unfinished = 0;
+  let elites = 0;
+  let rests = 0;
 
   const unitCounts = new Map<string, number>();
   const relicCounts = new Map<string, number>();
-  const deathCounts = new Map<string, number>();
-  const encounterAcc = meta.map(() => ({ reached: 0, damage: 0, tier: 0 }));
+  const kindDeaths = new Map<string, number>();
+  const rowAcc = Array.from({ length: MAP_ROWS }, () => ({ reached: 0, damage: 0, tier: 0, deaths: 0 }));
   const tribeAcc = new Map<TribeLabel, { runs: number; wins: number }>();
 
   for (const r of records) {
@@ -271,20 +274,23 @@ function aggregate(
     tier += r.finalTier;
     triples += r.triples;
     actions += r.actions;
+    elites += r.elites;
+    rests += r.rests;
     if (r.forced) forced++;
     if (r.unfinished) unfinished++;
 
     for (const [id, n] of Object.entries(r.bought)) unitCounts.set(id, (unitCounts.get(id) ?? 0) + n);
     for (const id of r.relics) relicCounts.set(id, (relicCounts.get(id) ?? 0) + 1);
-    if (r.deathLabel) deathCounts.set(r.deathLabel, (deathCounts.get(r.deathLabel) ?? 0) + 1);
+    if (r.deathKind) kindDeaths.set(r.deathKind, (kindDeaths.get(r.deathKind) ?? 0) + 1);
 
-    for (let i = 0; i < meta.length; i++) {
-      const entryTier = r.tierByEncounter[i];
+    for (let row = 0; row < MAP_ROWS; row++) {
+      const entryTier = r.tierByRow[row];
       if (entryTier === undefined || entryTier === null) continue;
-      encounterAcc[i].reached++;
-      encounterAcc[i].tier += entryTier;
-      encounterAcc[i].damage += r.damageByEncounter[i] ?? 0;
+      rowAcc[row].reached++;
+      rowAcc[row].tier += entryTier;
+      rowAcc[row].damage += r.damageByRow[row] ?? 0;
     }
+    if (r.deathRow !== null && rowAcc[r.deathRow]) rowAcc[r.deathRow].deaths++;
 
     const t = tribeAcc.get(r.tribe) ?? { runs: 0, wins: 0 };
     t.runs++;
@@ -293,21 +299,17 @@ function aggregate(
   }
 
   const losses = runs - wins;
-  const deaths = [...deathCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
-    .map(([label, count]) => ({ label, count, shareOfLosses: losses > 0 ? round(count / losses) : 0 }));
+  const rows: RowStats[] = rowAcc.map((acc, row) => ({
+    row,
+    reached: acc.reached,
+    deaths: acc.deaths,
+    avgDamage: acc.reached > 0 ? round(acc.damage / acc.reached) : 0,
+    avgTierAtEntry: acc.reached > 0 ? round(acc.tier / acc.reached) : 0
+  }));
 
-  const encounters = meta.map((m, i) => {
-    const acc = encounterAcc[i];
-    return {
-      index: m.index,
-      label: m.label,
-      kind: m.kind,
-      reached: acc.reached,
-      deaths: deathCounts.get(m.label) ?? 0,
-      avgDamage: acc.reached > 0 ? round(acc.damage / acc.reached) : 0,
-      avgTierAtEntry: acc.reached > 0 ? round(acc.tier / acc.reached) : 0
-    };
+  const byKind = FIGHT_KINDS.map((kind) => {
+    const deaths = kindDeaths.get(kind) ?? 0;
+    return { kind, deaths, shareOfLosses: losses > 0 ? round(deaths / losses) : 0 };
   });
 
   const topUnits = [...unitCounts.entries()]
@@ -339,8 +341,10 @@ function aggregate(
     avgActions: runs > 0 ? round(actions / runs, 1) : 0,
     forcedRuns: forced,
     unfinishedRuns: unfinished,
-    deaths,
-    encounters,
+    rows,
+    byKind,
+    elitesPerRun: runs > 0 ? round(elites / runs, 2) : 0,
+    restsPerRun: runs > 0 ? round(rests / runs, 2) : 0,
     topUnits,
     topRelics,
     tribes
@@ -351,14 +355,11 @@ function pct(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function printReport(
-  report: {
-    meta: { seeds: number; seedStart: number; seedEnd: number; totalRuns: number };
-    overall: ComboReport;
-    combos: ComboReport[];
-  },
-  meta: EncounterMeta[]
-): void {
+function printReport(report: {
+  meta: { seeds: number; seedStart: number; seedEnd: number; totalRuns: number };
+  overall: ComboReport;
+  combos: ComboReport[];
+}): void {
   const { meta: info, overall, combos } = report;
   console.log(
     `Tavernfall run simulation: ${info.seeds} seeds (${info.seedStart}-${info.seedEnd}) x ${HEROES.length} heroes x ${POLICIES.length} policies = ${info.totalRuns} runs`
@@ -401,38 +402,32 @@ function printReport(
     );
   }
 
-  console.log("\nWhere runs die (all heroes and policies)");
-  console.log(["encounter".padEnd(20), "kind".padEnd(7), "deaths".padStart(7), "%loss".padStart(7), "reached".padStart(8)].join(" "));
-  for (let i = 0; i < meta.length; i++) {
-    const enc = overall.encounters[i];
-    const share = overall.losses > 0 ? enc.deaths / overall.losses : 0;
+  console.log("\nWhere runs die, by row (all heroes and policies)");
+  console.log(["row".padEnd(6), "deaths".padStart(7), "%loss".padStart(7), "reached".padStart(8), "avgDamage".padStart(10), "avgTier".padStart(8)].join(" "));
+  for (const row of overall.rows) {
+    const share = overall.losses > 0 ? row.deaths / overall.losses : 0;
     console.log(
       [
-        enc.label.padEnd(20),
-        enc.kind.padEnd(7),
-        String(enc.deaths).padStart(7),
+        `row ${row.row}`.padEnd(6),
+        String(row.deaths).padStart(7),
         pct(share).padStart(7),
-        String(enc.reached).padStart(8)
+        String(row.reached).padStart(8),
+        row.avgDamage.toFixed(2).padStart(10),
+        row.avgTierAtEntry.toFixed(2).padStart(8)
       ].join(" ")
     );
   }
   console.log(
-    `${"WON".padEnd(20)} ${"".padEnd(7)} ${String(overall.wins).padStart(7)} ${pct(overall.runs > 0 ? overall.wins / overall.runs : 0).padStart(7)}`
+    `${"WON".padEnd(6)} ${String(overall.wins).padStart(7)} ${pct(overall.runs > 0 ? overall.wins / overall.runs : 0).padStart(7)}`
   );
 
-  console.log("\nAverage HP lost and tier by encounter (all)");
-  console.log(["encounter".padEnd(20), "kind".padEnd(7), "reached".padStart(8), "avgDamage".padStart(10), "avgTier".padStart(8)].join(" "));
-  for (const enc of overall.encounters) {
-    console.log(
-      [
-        enc.label.padEnd(20),
-        enc.kind.padEnd(7),
-        String(enc.reached).padStart(8),
-        enc.avgDamage.toFixed(2).padStart(10),
-        enc.avgTierAtEntry.toFixed(2).padStart(8)
-      ].join(" ")
-    );
+  console.log("\nDeaths by node kind (all)");
+  console.log(["kind".padEnd(8), "deaths".padStart(7), "%loss".padStart(7)].join(" "));
+  for (const k of overall.byKind) {
+    console.log([k.kind.padEnd(8), String(k.deaths).padStart(7), pct(k.shareOfLosses).padStart(7)].join(" "));
   }
+  console.log(`Elites taken per run: ${overall.elitesPerRun.toFixed(2)}`);
+  console.log(`Rests taken per run: ${overall.restsPerRun.toFixed(2)}`);
 
   console.log("\nWin rate by dominant tribe (all)");
   console.log(["tribe".padEnd(9), "runs".padStart(6), "wins".padStart(6), "win%".padStart(7)].join(" "));

@@ -1,11 +1,45 @@
 import { describe, it, expect } from "vitest";
 import { reduce } from "../src/game/reducer";
 import { findTemplate, toUnitState } from "../src/game/units";
+import { reachableNodes } from "../src/game/run";
+import type { MapNode } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 
 function fresh(): GameState {
   const s = reduce(null, { type: "START", heroId: "warrior", seed: 777 });
   return s as GameState;
+}
+
+function enter(s: GameState, nodeId: string): GameState {
+  return reduce(s, { type: "CHOOSE_NODE", nodeId }) as GameState;
+}
+
+function pathTo(s: GameState, kind: MapNode["kind"]): MapNode[] | null {
+  const queue: MapNode[][] = reachableNodes(s).map((n) => [n]);
+  while (queue.length) {
+    const path = queue.shift()!;
+    const last = path[path.length - 1];
+    if (last.kind === kind) return path;
+    for (const id of last.next) {
+      const next = s.map.nodes.find((n) => n.id === id);
+      if (next) queue.push([...path, next]);
+    }
+  }
+  return null;
+}
+
+/** Enter nodes along a real path, resolving each intermediate node. */
+function walkTo(s: GameState, kind: MapNode["kind"]): GameState {
+  const path = pathTo(s, kind);
+  if (!path) throw new Error(`no path to ${kind}`);
+  for (let i = 0; i < path.length; i++) {
+    s = enter(s, path[i].id);
+    if (i < path.length - 1) {
+      s.nodeResult = "win";
+      s.pendingRelics = null;
+    }
+  }
+  return s;
 }
 
 function mk(templateId: string, instanceId: string) {
@@ -21,10 +55,13 @@ function withTripleSetup(relicIds: string[], templateId: string): GameState {
 }
 
 describe("framework", () => {
-  it("starts a run with encounters and a shop", () => {
+  it("starts a run with a map and a shop", () => {
     const s = fresh();
     expect(s.status).toBe("playing");
-    expect(s.encounters.length).toBe(9);
+    expect(s.map.nodes.length).toBeGreaterThan(0);
+    expect(s.encounters).toHaveLength(0);
+    expect(s.encounterIndex).toBe(-1);
+    expect(reachableNodes(s).length).toBeGreaterThan(0);
     expect(s.shop.length).toBeGreaterThan(0);
     expect(s.health).toBe(30);
   });
@@ -53,19 +90,16 @@ describe("framework", () => {
   });
 
   it("fights and logs the result", () => {
-    const s = fresh();
+    const s = enter(fresh(), reachableNodes(fresh())[0].id);
     const next = reduce(s, { type: "FIGHT" }) as GameState;
     expect(next.log.length).toBeGreaterThan(s.log.length);
     expect(next.stats.wins + next.stats.losses).toBe(1);
   });
 
   it("offers and accepts relics after an elite win", () => {
-    let s = fresh();
-    // jump to the elite encounter with an overwhelming board so the win is guaranteed
-    s.encounterIndex = 3;
-    s.board = s.board.length
-      ? s.board
-      : [{ instanceId: "x1", templateId: "rotcrown", attack: 99, health: 99, keywords: [], golden: false }];
+    let s = walkTo(fresh(), "elite");
+    // an overwhelming board so the win is guaranteed
+    s.board = [{ instanceId: "x1", templateId: "rotcrown", attack: 99, health: 99, keywords: [], golden: false }];
     s = reduce(s, { type: "FIGHT" }) as GameState;
     expect(s.pendingRelics?.length ?? 0).toBeGreaterThan(0);
     if (s.pendingRelics && s.pendingRelics.length) {

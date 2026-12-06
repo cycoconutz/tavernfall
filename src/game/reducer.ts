@@ -1,7 +1,7 @@
 import type { GameState } from "./state";
 import { pushLog } from "./state";
 import type { Action } from "./actions";
-import { startRun, resolveCurrentFight, advance, chooseRelic, canFight } from "./run";
+import { startRun, resolveCurrentFight, chooseNode, chooseRelic, canFight } from "./run";
 import { buy, sell, reroll, upgradeTier, toggleFreeze } from "./shop";
 import { parseRunSave } from "./save";
 import { Rng } from "../sim/rng";
@@ -65,9 +65,8 @@ export function reduce(state: GameState | null, action: Action): GameState | nul
       if (!canFight(next)) return state;
       resolveCurrentFight(next);
       return next;
-    case "ADVANCE":
-      advance(next);
-      return next;
+    case "CHOOSE_NODE":
+      return chooseNode(next, action.nodeId) ? next : state;
     default:
       return next;
   }

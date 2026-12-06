@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { boardForCombat } from "../src/game/modifiers";
 import { cloneBoard } from "../src/sim/combat";
 import { UNIT_TEMPLATES } from "../src/game/units";
+import { generateMap } from "../src/game/map";
 import type { GameState } from "../src/game/state";
 import type { UnitState, UnitTemplate } from "../src/sim/types";
 
@@ -43,7 +44,8 @@ function makeState(board: UnitState[], relicIds: string[] = []): GameState {
     freeBuysLeft: 0,
     instanceCounter: board.length,
     seed: 1,
-    encounterIndex: 0,
+    map: generateMap(1),
+    encounterIndex: -1,
     encounters: [],
     relicIds,
     pendingRelics: null,
