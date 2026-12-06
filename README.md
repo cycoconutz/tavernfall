@@ -36,7 +36,8 @@ npm install
 npm run dev              # play at http://localhost:5173
 npm test                 # sim + framework tests
 npm run build            # production bundle
-npm run simulate:sample-run
+npm run simulate:sample-run   # one verbose bot run
+npm run simulate              # 300 seeds per hero and policy, balance report
 npm run balance:report
 npm run art:generate -- --dry-run
 ```
@@ -47,4 +48,6 @@ npm run art:generate -- --dry-run
 
 ## Status
 
-Framework first. Working: deterministic combat, tavern economy, linear 9 node run, hero powers (warrior, ranger, mage), relic offers with static effects, reducer, persistence, seed codes. Pending: richer relic hooks, drag and drop ordering, mobile layout, audio.
+Phase 0 (foundations) done; next is Phase 1, the path map. See `docs/ROADMAP.md`.
+
+Working: deterministic positional combat with animated playback, five tribes (`docs/tribes.md`), tavern shop with triples, linear 9 node run with a boss, hero powers (warrior, ranger, mage), relics with game-layer hooks, versioned saves, seed codes, drag and drop ordering, mobile layout, audio and canvas effects, and a run simulator (`npm run simulate`) for balance.
